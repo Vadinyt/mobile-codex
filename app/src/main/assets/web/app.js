@@ -2646,9 +2646,33 @@
   function renderProviderSettings(){
     const host=$('provider-defaults-list'),panel=host.closest('[data-settings-panel]');
     if(panel.hidden)return;
-    const key=JSON.stringify([state.providerDefaults,state.localModels,state.models,state.agentProviders,L.language()]);
+    const key=JSON.stringify([state.providerDefaults,state.localModels,state.models,state.agentProviders,L.language(),state.replyLanguage]);
     if(key!==providerSettingsSignature){
       providerSettingsSignature=key;host.replaceChildren();
+      const langCard=node('section',null,'devtools-card');
+      const replyLang=makeSelect([{id:'auto',label:'Match user language'},{id:'en',label:'English'},{id:'fr',label:'Français'}],state.replyLanguage||'auto');
+      const saveLanguage=button('Save response language',async()=>{await call('settings.replyLanguage.save',{language:replyLang.value});toast('Response language saved.');});
+      saveLanguage.dataset.providerSave='language';langCard.append(settingsField('Agent response language',replyLang),saveLanguage);host.append(langCard);
+      const gateway=node('section',null,'devtools-card');
+      gateway.append(node('strong','Claude API gateway'),node('p','Use a trusted HTTPS Anthropic-compatible endpoint. Your prompts and code will be sent to that provider.','muted'));
+      const endpoint=node('input',null,'text-input');endpoint.type='url';endpoint.autocomplete='off';endpoint.spellcheck=false;endpoint.placeholder='https://gateway.example.com';
+      const token=node('input',null,'text-input');token.type='password';token.autocomplete='off';token.spellcheck=false;token.placeholder='API token (never displayed after saving)';
+      const status=node('p','Load gateway settings to begin.','muted');status.setAttribute('role','status');
+      const saveGateway=button('Save gateway',async()=>{
+        if(!confirm('Send Claude requests and your API token to '+endpoint.value+'?'))return;
+        try{await call('settings.claudeEndpoint.save',{baseUrl:endpoint.value,token:token.value});status.textContent='Saved. Reopen Account and check Claude status.';}
+        finally{token.value='';}
+      });
+      const clearGateway=button('Use official login',async()=>{
+        if(!confirm('Remove custom Claude API credentials?'))return;
+        await call('settings.claudeEndpoint.save',{clear:true});endpoint.value='';token.value='';status.textContent='Custom gateway removed. Use official Claude login.';
+      });
+      const loadGateway=button('Load gateway settings',async()=>{
+        const result=await call('settings.claudeEndpoint.read');endpoint.value=result.baseUrl||'';token.value='';status.textContent=result.configured?'Gateway configured (connection not yet verified).':'Official login / no custom gateway.';
+      });
+      for(const b of [saveGateway,clearGateway,loadGateway])b.dataset.providerSave='claude';
+      gateway.append(settingsField('Endpoint',endpoint),settingsField('API token',token),loadGateway,saveGateway,clearGateway,status);host.append(gateway);
+
       for(const [id,title] of [['codex','Codex'],['claude','Claude Code'],['agy','Gemini / Antigravity'],['local','Local']]){
         const pref=state.providerDefaults?.[id]||{},card=node('section',null,'devtools-card provider-default-card');
         card.dataset.provider=id;card.append(node('strong',title));
@@ -2766,13 +2790,27 @@
     } catch (error) { target.replaceChildren(); status.textContent = t('사용 한도를 조회할 수 없습니다. ') + error.message; }
     finally { usageLoading = false; $('usage-refresh').disabled = false; }
   }
+  async function listMcpServers() {
+    // The documented status response supplies nextCursor. Keep a bounded UI
+    // snapshot rather than silently omitting every server after the first page.
+    const all=[], seen=new Set(), threadId=state.threadId;
+    let cursor;
+    for(let page=0;page<5;page++){
+      const result=await rpc('mcpServerStatus/list',{limit:100,...(threadId?{threadId}:{}),...(cursor?{cursor}:{})});
+      all.push(...(result.data||[]));
+      cursor=result.nextCursor;
+      if(!cursor||seen.has(cursor))break;
+      seen.add(cursor);
+    }
+    return {data:all,nextCursor:cursor};
+  }
   async function loadTools(force = false) {
     show('tools-dialog'); const target = $('tools-list');
     const scope = currentToolsScope(), generation = ++toolsGeneration;
     if (toolsScope !== scope) { toolCache.fill(null); toolsScope = scope; }
     if (!toolCache.some(Boolean)) target.replaceChildren(node('p', t('불러오는 중…'), 'muted'));
     const cwds = state.cwd ? [state.cwd] : [];
-    const results = await Promise.allSettled([rpc('plugin/list', {cwds, ...(force ? {forceRefetch:true} : {})}), rpc('skills/list', {cwds, ...(force ? {forceReload:true} : {})}), rpc('mcpServerStatus/list', {limit: 100, ...(state.threadId ? {threadId: state.threadId} : {})})]);
+    const results = await Promise.allSettled([rpc('plugin/list', {cwds, ...(force ? {forceRefetch:true} : {})}), rpc('skills/list', {cwds, ...(force ? {forceReload:true} : {})}), listMcpServers()]);
     if (generation !== toolsGeneration || scope !== currentToolsScope()) return;
     target.replaceChildren();
     // Plugins, skills and MCP servers each get a tab; long lists stay searchable instead of one long scroll.
@@ -2836,7 +2874,7 @@
           actions(c, button(t('도구 보기'), () => toolDetails('MCP: ' + server.name, server)), button(t('로그인'), async () => { const r = await rpc('mcpServer/oauth/login', {name: server.name}); await call('ui.externalBrowser', {url: r.authorizationUrl}); }));
         }
         if (!data.data?.length) card(t('설정된 MCP 서버가 없습니다'), t('서버 설정에서 HTTP 또는 stdio 서버를 추가할 수 있습니다.'), panel).classList.add('tool-card-notice');
-        if (data.nextCursor) panel.append(node('p', t('표시된 서버: 처음 100개'), 'muted'));
+        if (data.nextCursor) panel.append(node('p', 'Showing '+counts[2]+' servers; additional results are available.', 'muted'));
       }
     });
     const tabButtons = titles.map((title, i) => {

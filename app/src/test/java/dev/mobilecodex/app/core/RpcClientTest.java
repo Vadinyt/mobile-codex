@@ -97,4 +97,50 @@ public class RpcClientTest {
         for (Future<CompletableFuture<JSONObject>> value : started) assertTrue(value.get().isCompletedExceptionally());
         workers.shutdownNow();
     }
+    @Test public void marketplaceResponseAboveEightMiBDoesNotBreakOtherReplies() throws Exception {
+        String payload = "x".repeat(RpcClient.FRAME_LIMIT + 1);
+        String frames = obj("id", 1, "result", obj("data", payload)).toString() + "\n"
+            + obj("id", 2, "result", obj("value", "next")).toString() + "\n";
+        try (RpcClient rpc = new RpcClient(new ByteArrayInputStream(frames.getBytes(StandardCharsets.UTF_8)), new ByteArrayOutputStream(), listener(new AtomicReference<>()))) {
+            var market = rpc.request("plugin/list", obj());
+            var other = rpc.request("skills/list", obj());
+            rpc.start();
+            assertEquals(payload.length(), market.get(10, TimeUnit.SECONDS).getString("data").length());
+            assertEquals("next", other.get(10, TimeUnit.SECONDS).getString("value"));
+        }
+    }
+    @Test public void oversizedUnrelatedReplyFailsOnlyThatRequestWhileMarketplacePending() throws Exception {
+        String large = "é".repeat(RpcClient.FRAME_LIMIT / 2 + 1);
+        String frames = obj("id", 2, "result", obj("data", large)).toString() + "\n"
+            + obj("id", 1, "result", obj("ok", true)).toString(); // valid final frame without newline
+        try (RpcClient rpc = new RpcClient(new ByteArrayInputStream(frames.getBytes(StandardCharsets.UTF_8)), new ByteArrayOutputStream(), listener(new AtomicReference<>()))) {
+            var market = rpc.request("plugin/list", obj());
+            var other = rpc.request("skills/list", obj());
+            rpc.start();
+            ExecutionException failure = assertThrows(ExecutionException.class, () -> other.get(10, TimeUnit.SECONDS));
+            assertTrue(failure.getCause().getMessage().contains("8 MiB"));
+            assertTrue(market.get(10, TimeUnit.SECONDS).getBoolean("ok"));
+        }
+    }
+    @Test public void marketplaceStillHasAnAbsoluteLimit() throws Exception {
+        byte[] frame = new byte[RpcClient.MARKETPLACE_LIMIT + 1];
+        java.util.Arrays.fill(frame, (byte)'x');
+        try (RpcClient rpc = new RpcClient(new ByteArrayInputStream(frame), new ByteArrayOutputStream(), listener(new AtomicReference<>()))) {
+            var market = rpc.request("plugin/list", obj());
+            rpc.start();
+            ExecutionException failure = assertThrows(ExecutionException.class, () -> market.get(10, TimeUnit.SECONDS));
+            assertTrue(failure.getCause().getMessage().contains("32 MiB"));
+        }
+    }
+    @Test public void catalogueProjectionPreservesPluginIdentityAndPolicy() throws Exception {
+        JSONObject plugin = obj("id", "example@market", "name", "example", "installed", true, "enabled", false,
+            "availability", "DISABLED_BY_ADMIN", "interface", obj("displayName", "Example", "shortDescription", "Desc", "icon", "large"));
+        JSONObject catalog = obj("marketplaces", array(obj("name", "market", "path", "/market", "plugins", array(plugin))));
+        JSONObject compact = PluginCatalog.compact(catalog);
+        JSONObject row = compact.getJSONArray("marketplaces").getJSONObject(0).getJSONArray("plugins").getJSONObject(0);
+        assertEquals("example@market", row.getString("id"));
+        assertEquals("DISABLED_BY_ADMIN", row.getString("availability"));
+        assertEquals("Example", row.getJSONObject("interface").getString("displayName"));
+        assertFalse(row.getJSONObject("interface").has("icon"));
+    }
 }

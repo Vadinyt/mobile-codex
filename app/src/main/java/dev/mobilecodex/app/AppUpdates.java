@@ -25,7 +25,7 @@ import static dev.mobilecodex.app.core.Json.*;
 final class AppUpdates {
     interface InstallResult { void complete(File apk, Exception error); }
     interface ReleaseSource { JSONArray read(String repository) throws Exception; }
-    private static final String OFFICIAL_REPOSITORY="nokryong/mobile-codex";
+    private static final String OFFICIAL_REPOSITORY=BuildConfig.CUSTOM_BUILD?"Vadinyt/mobile-codex":"nokryong/mobile-codex";
     private static final long AUTO_INTERVAL=TimeUnit.HOURS.toMillis(6);
     private final Context context;
     private final SharedPreferences prefs;
@@ -92,7 +92,7 @@ final class AppUpdates {
         if(cm==null || !wifi(cm.getNetworkCapabilities(network)))throw new IOException(t("Wi-Fi에서 다시 연결하면 업데이트를 받을 수 있습니다."));
     }
     synchronized void checkAutomatically(){
-        if(busy || ready || worker.isShutdown() || !OFFICIAL_REPOSITORY.equals(repository()))return;
+        if(BuildConfig.CUSTOM_BUILD || busy || ready || worker.isShutdown() || !OFFICIAL_REPOSITORY.equals(repository()))return;
         long now=System.currentTimeMillis();
         long last=prefs.getLong("autoCheckAt",0);
         try{
@@ -107,7 +107,7 @@ final class AppUpdates {
         }catch(Exception error){failed(error);}
     }
     private boolean startAutomaticDownload(long now)throws Exception{
-        if(busy || ready || candidate==null || !OFFICIAL_REPOSITORY.equals(repository()) || !due(now,prefs.getLong("autoDownloadAt",0)))return false;
+        if(BuildConfig.CUSTOM_BUILD || busy || ready || candidate==null || !OFFICIAL_REPOSITORY.equals(repository()) || !due(now,prefs.getLong("autoDownloadAt",0)))return false;
         Network network=wifiNetwork();if(network==null)return false;
         prefs.edit().putLong("autoDownloadAt",now).apply();
         download(candidate.getString("sha256"),network);

@@ -33,7 +33,39 @@ def write_json(file, value):
     temp.chmod(0o600)
     temp.replace(file)
 
-def environment(provider):
+def claude_endpoint(home, env):
+    """Import only an explicitly configured gateway/auth pair from this app's private HOME."""
+    path = home / '.claude/settings.json'
+    if not path.exists():
+        return env
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 64 * 1024:
+            raise ValueError()
+        with path.open(encoding='utf-8') as file:
+            settings = json.loads(file.read(64 * 1024 + 1))
+        values = settings.get('env', {})
+        if not isinstance(values, dict):
+            raise ValueError()
+        base = values.get('ANTHROPIC_BASE_URL')
+        if base is None or base == '':
+            return env
+        token = values.get('ANTHROPIC_AUTH_TOKEN')
+        from urllib.parse import urlsplit
+        if not isinstance(base, str) or not isinstance(token, str):
+            raise ValueError()
+        url = urlsplit(base)
+        if (url.scheme != 'https' or not url.hostname or url.username is not None
+                or url.password is not None or url.query or url.fragment
+                or len(base) > 2048 or any(ord(c) <= 32 or ord(c) == 127 for c in base)
+                or not token or len(token) > 4096 or any(ord(c) <= 32 or ord(c) == 127 for c in token)):
+            raise ValueError()
+        env.pop('ANTHROPIC_API_KEY', None)
+        env.update(ANTHROPIC_BASE_URL=base, ANTHROPIC_AUTH_TOKEN=token)
+        return env
+    except (OSError, ValueError, TypeError, AttributeError):
+        raise ValueError('Invalid Claude gateway configuration. Check the endpoint and API token in Settings.') from None
+
+def environment(provider, action=None):
     home = Path('/root/mobile-codex') / provider
     home.mkdir(parents=True, exist_ok=True, mode=0o700)
     env = {**os.environ, 'HOME': str(home), 'PATH': str(home / '.local/bin') + ':/usr/local/bin:/usr/bin:/bin',
@@ -44,6 +76,8 @@ def environment(provider):
     env['SSH_CONNECTION'] = '127.0.0.1 1 127.0.0.1 1'
     Path('/workspace/open-browser').write_text('#!/bin/sh\nprintf "\\n%s\\n" "$1"\n', encoding='utf-8')
     Path('/workspace/open-browser').chmod(0o700)
+    if provider == 'claude' and action in ('probe', 'run'):
+        claude_endpoint(home, env)
     return env
 
 def capture(argv, env, timeout=20):
@@ -80,7 +114,11 @@ def probe(provider, binary, env):
         started = time.monotonic()
         code, out, err = capture([binary, *argv], env, timeout=remaining(limit))
         # Step details stay inside the runner; they are excluded from capability state.
-        steps.append({'step': ' '.join(argv), 'code': code, 'ms': int((time.monotonic() - started) * 1000), 'error': err[-300:] if code else ''})
+        safe_err = err
+        for name in ('ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'):
+            if env.get(name):
+                safe_err = safe_err.replace(env[name], '[redacted]')
+        steps.append({'step': ' '.join(argv), 'code': code, 'ms': int((time.monotonic() - started) * 1000), 'error': safe_err[-300:] if code else ''})
         return code, out, err
     code, version, error = run('--version')
     if interrupted(code) or (code != 0 and NETWORK_FAILURE.search(error)):
@@ -105,10 +143,13 @@ def probe(provider, binary, env):
         # Effort is intentionally disabled until this exact model advertises
         # supportedEffortLevels through the SDK initialize response.
         if authenticated:
-            models = claude_models(binary, env, remaining(STEP_SECONDS))
+            discovered = claude_models(binary, env, remaining(STEP_SECONDS))
+            if discovered:
+                models = discovered
             # /usage is a local command: it reports plan limits without sending a prompt.
-            code, report, _ = run('-p', '/usage')
-            usage = parse_claude_usage(report) if code == 0 else []
+            if not env.get('ANTHROPIC_BASE_URL'):
+                code, report, _ = run('-p', '/usage')
+                usage = parse_claude_usage(report) if code == 0 else []
     else:
         code, listing, _ = run('models')
         if code == 0:
@@ -331,7 +372,7 @@ def main():
     parser.add_argument('provider', choices=['claude', 'agy'])
     parser.add_argument('action', choices=['probe', 'install', 'login', 'run'])
     args = parser.parse_args()
-    env = environment(args.provider)
+    env = environment(args.provider, args.action)
     binary = str(Path(env['HOME']) / '.local/bin' / ('claude' if args.provider == 'claude' else 'agy'))
     if args.action == 'probe':
         emit(kind='probe', **probe(args.provider, binary, env))

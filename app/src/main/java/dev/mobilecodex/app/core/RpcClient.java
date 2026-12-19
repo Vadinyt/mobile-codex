@@ -16,11 +16,21 @@ public final class RpcClient implements AutoCloseable {
         void request(Object id, String method, JSONObject params);
         void disconnected(Throwable error);
     }
-    private final BufferedReader input;
+    // Only a requested marketplace catalogue may exceed the ordinary frame budget.
+    static final int FRAME_LIMIT = 8 * 1024 * 1024;
+    static final int MARKETPLACE_LIMIT = 32 * 1024 * 1024;
+    private record Pending(String method, CompletableFuture<JSONObject> result) {}
+    private record Frame(String text, int bytes) {}
+    private static final class FrameLimit extends IOException {
+        FrameLimit(int limit) { super(limit == FRAME_LIMIT ? t("Codex 응답이 8 MiB 제한을 초과했습니다.") : "Codex marketplace response exceeded the 32 MiB limit."); }
+    }
+    private final InputStream input;
+    private final byte[] readBuffer = new byte[8192];
+    private int readOffset, readCount;
     private final Writer output;
     private final Listener listener;
     private final AtomicLong ids = new AtomicLong(1);
-    private final Map<String, CompletableFuture<JSONObject>> pending = new ConcurrentHashMap<>();
+    private final Map<String, Pending> pending = new ConcurrentHashMap<>();
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
     private final Object transportLock = new Object();
     private volatile boolean closed;
@@ -36,7 +46,7 @@ public final class RpcClient implements AutoCloseable {
             @Override public int read() throws IOException { int value = in.read(); if (value >= 0) diagnostics.bytes(1); return value; }
             @Override public int read(byte[] bytes, int offset, int length) throws IOException { int count = in.read(bytes, offset, length); diagnostics.bytes(count); return count; }
         };
-        this.input = new BufferedReader(new InputStreamReader(counted, StandardCharsets.UTF_8));
+        this.input = counted;
         this.output = new OutputStreamWriter(output, StandardCharsets.UTF_8);
         this.listener = listener;
     }
@@ -54,13 +64,13 @@ public final class RpcClient implements AutoCloseable {
         String key = String.valueOf(id);
         synchronized (transportLock) {
             if (closed) { result.completeExceptionally(closedException()); return result; }
-            pending.put(key, result);
+            pending.put(key, new Pending(method, result));
         }
         ScheduledFuture<?> timeout;
         try {
             timeout = timer.schedule(() -> {
-                CompletableFuture<JSONObject> value = pending.remove(key);
-                if (value != null) value.completeExceptionally(new TimeoutException(method + t(" 응답 시간 초과")));
+                Pending value = pending.remove(key);
+                if (value != null) value.result().completeExceptionally(new TimeoutException(method + t(" 응답 시간 초과")));
             }, timeoutSeconds, TimeUnit.SECONDS);
         } catch (RejectedExecutionException closedTimer) {
             pending.remove(key); result.completeExceptionally(closedException()); return result;
@@ -95,29 +105,64 @@ public final class RpcClient implements AutoCloseable {
         Throwable cause = new EOFException(t("Codex 실행이 종료되었습니다."));
         try {
             while (!closed) {
-                String line = limitedLine();
-                if (line == null) break;
+                Frame frame = limitedLine();
+                if (frame == null) break;
+                String line = frame.text();
                 diagnostics.line();
                 if (!line.isBlank()) {
                     JSONObject message;
                     // Ignore unframed output, but do not hide failures in protocol handling.
                     try { message = Json.parse(line); }
-                    catch (RuntimeException invalidJson) { diagnostics.invalid(); continue; }
+                    catch (RuntimeException invalidJson) {
+                        if (frame.bytes() > FRAME_LIMIT) throw new FrameLimit(FRAME_LIMIT);
+                        diagnostics.invalid(); continue;
+                    }
+                    if (frame.bytes() > FRAME_LIMIT) {
+                        // Never accept an oversized unsolicited request or notification.
+                        if (!message.optString("method", "").isEmpty()) throw new FrameLimit(FRAME_LIMIT);
+                        String key = String.valueOf(message.opt("id"));
+                        Pending target = pending.get(key);
+                        if (target == null) { diagnostics.unmatched(); continue; }
+                        if (!target.method().equals("plugin/list")) {
+                            if (pending.remove(key, target)) target.result().completeExceptionally(new FrameLimit(FRAME_LIMIT));
+                            continue;
+                        }
+                    }
                     accept(message);
                 }
             }
         } catch (Exception e) { cause = e; }
         disconnect(safeDisconnectCause(cause));
     }
-    private String limitedLine() throws IOException {
-        StringBuilder line = new StringBuilder();
-        int ch;
-        while ((ch = input.read()) != -1) {
-            if (ch == '\n') return line.toString();
-            if (line.length() >= 8 * 1024 * 1024) throw new IOException(t("Codex 응답이 8 MiB 제한을 초과했습니다."));
-            line.append((char) ch);
+    private Frame limitedLine() throws IOException {
+        ByteArrayOutputStream line = new ByteArrayOutputStream(8192);
+        // Freeze the budget when the first nonempty fragment arrives; a timeout
+        // does not change the framing of a response already being received.
+        int limit = FRAME_LIMIT;
+        boolean begun = false;
+        while (true) {
+            if (readCount < 0) return null;
+            if (readOffset == readCount) {
+                readCount = input.read(readBuffer);
+                readOffset = 0;
+                if (readCount < 0) return line.size() == 0 ? null : new Frame(line.toString("UTF-8"), line.size());
+                if (readCount == 0) continue;
+            }
+            if (!begun) {
+                begun = true;
+                if (pending.values().stream().anyMatch(p -> p.method().equals("plugin/list"))) limit = MARKETPLACE_LIMIT;
+            }
+            int end = readOffset;
+            while (end < readCount && readBuffer[end] != '\n') end++;
+            int count = end - readOffset;
+            if (count > limit - line.size()) throw new FrameLimit(limit);
+            line.write(readBuffer, readOffset, count);
+            readOffset = end;
+            if (end < readCount) {
+                readOffset++;
+                return new Frame(line.toString("UTF-8"), line.size());
+            }
         }
-        return line.length() == 0 ? null : line.toString();
     }
     public void accept(JSONObject msg) {
         String method = msg.optString("method", "");
@@ -129,7 +174,8 @@ public final class RpcClient implements AutoCloseable {
             else listener.notification(method, params);
             return;
         }
-        CompletableFuture<JSONObject> target = pending.remove(String.valueOf(id));
+        Pending entry = pending.remove(String.valueOf(id));
+        CompletableFuture<JSONObject> target = entry == null ? null : entry.result();
         if (target == null) { diagnostics.unmatched(); return; }
         JSONObject error = msg.optJSONObject("error");
         if (error != null) target.completeExceptionally(new DiagnosticFailure.RpcFailure(error.optString("message", t("Codex 요청 실패")), error));
@@ -147,8 +193,7 @@ public final class RpcClient implements AutoCloseable {
     }
     private static IOException safeDisconnectCause(Throwable error) {
         if (error instanceof EOFException) return new RpcTransportClosed(t("Codex 실행이 종료되어 연결이 끊겼습니다."), null);
-        String message = error == null ? t("Codex 연결이 종료되었습니다.") : error.getMessage();
-        if (message != null && message.contains("8 MiB")) return new IOException(message);
+        if (error instanceof FrameLimit limit) return limit;
         return new RpcTransportClosed(t("Codex 통신이 끊겼습니다."), null);
     }
     private void disconnect(IOException error) {
@@ -161,7 +206,7 @@ public final class RpcClient implements AutoCloseable {
             closed = true; closeError = error;
         }
         timer.shutdownNow();
-        pending.values().forEach(f -> f.completeExceptionally(closedException()));
+        pending.values().forEach(f -> f.result().completeExceptionally(closedException()));
         pending.clear();
         // Closing a BufferedReader from another thread can wait on a blocked read.
         // The owner destroys its Process, which closes the underlying pipe.

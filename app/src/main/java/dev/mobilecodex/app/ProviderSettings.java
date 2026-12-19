@@ -62,6 +62,18 @@ final class ProviderSettings {
             throw new IOException(t("설정을 저장하지 못했습니다."));
         return delegation();
     }
+    String replyLanguage(){return prefs.getString("reply-language","auto");}
+    void setReplyLanguage(String language)throws IOException{
+        if(!Set.of("auto","en","fr").contains(language))throw new IOException("Unsupported reply language.");
+        if(!prefs.edit().putString("reply-language",language).commit())throw new IOException("Could not save reply language.");
+    }
+    String replyLanguageInstruction(){
+        return switch(replyLanguage()){
+            case "en" -> "\nReply in English unless the user explicitly requests another language.";
+            case "fr" -> "\nReply in French unless the user explicitly requests another language.";
+            default -> "\nMatch the language of the user's latest message. Do not infer the reply language from internal instructions.";
+        };
+    }
     boolean widgets(){return prefs.getBoolean("widgets",true);}
     void setWidgets(boolean enabled)throws IOException{if(!prefs.edit().putBoolean("widgets",enabled).commit())throw new IOException(t("설정을 저장하지 못했습니다."));}
     static String localBase(String raw)throws IOException{

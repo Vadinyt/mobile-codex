@@ -16,6 +16,42 @@ spec.loader.exec_module(runtime)
 sys.path.insert(0, str(Path(runtime.__file__).parent))
 
 class RoomProviderRuntimeTests(unittest.TestCase):
+    def test_claude_gateway_loads_only_explicit_authentication_pair(self):
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(root)
+            settings = home / '.claude/settings.json'
+            settings.parent.mkdir()
+            settings.write_text(json.dumps({'env': {
+                'ANTHROPIC_BASE_URL': 'https://gateway.example.com',
+                'ANTHROPIC_AUTH_TOKEN': 'test-token',
+                'PATH': '/untrusted', 'ANTHROPIC_API_KEY': 'ignored'
+            }, 'hooks': {'anything': 'ignored'}}))
+            env = runtime.claude_endpoint(home, {'PATH': '/safe', 'ANTHROPIC_API_KEY': 'old'})
+            self.assertEqual(env, {'PATH': '/safe', 'ANTHROPIC_BASE_URL': 'https://gateway.example.com',
+                                   'ANTHROPIC_AUTH_TOKEN': 'test-token'})
+            args = runtime.arguments('claude', '/bin/claude', {})
+            self.assertEqual(args[args.index('--setting-sources') + 1], '')
+            self.assertIn('--strict-mcp-config', args)
+            self.assertEqual(args[args.index('--tools') + 1], '')
+
+    def test_claude_gateway_rejects_non_https_or_incomplete_config_without_leaking_token(self):
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(root)
+            settings = home / '.claude/settings.json'
+            settings.parent.mkdir()
+            for base, token in [('http://example.com', 'secret'),
+                                ('https://user:pass@example.com', 'secret'),
+                                ('https://example.com?token=secret', 'secret'),
+                                ('https://example.com', '')]:
+                settings.write_text(json.dumps({'env': {'ANTHROPIC_BASE_URL': base, 'ANTHROPIC_AUTH_TOKEN': token}}))
+                with self.assertRaises(ValueError) as failure:
+                    runtime.claude_endpoint(home, {})
+                self.assertNotIn('secret', str(failure.exception))
+
+    def test_claude_without_gateway_keeps_normal_auth(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(runtime.claude_endpoint(Path(root), {'HOME': root}), {'HOME': root})
+
     def test_agy_attachment_mcp_does_not_add_project_tools_in_chat(self):
         for provider, mode, expected in [('agy', 'chat', {'attachments'}),
                                           ('agy', 'read', {'mobile', 'attachments'}),

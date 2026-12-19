@@ -391,7 +391,7 @@ public final class Engine {
             "messageHistory", messageHistory(active == null ? null : active.optJSONArray("messages"), snapshotMessageStart()),
             "fastMode", active != null && active.optBoolean("fastMode"),
             "agents", agentsView(), "agentProviders", uiJsonCopy(agentProviders), "agentRun", agentRunView(),
-            "providerDefaults", providerSettings.defaults(), "localModels", providerSettings.localProfiles(), "widgetsEnabled", providerSettings.widgets(), "quotaDelegation",providerSettings.delegation(),
+            "providerDefaults", providerSettings.defaults(), "replyLanguage", providerSettings.replyLanguage(), "localModels", providerSettings.localProfiles(), "widgetsEnabled", providerSettings.widgets(), "quotaDelegation",providerSettings.delegation(),
             "codexName", active==null?providerSettings.preference("codex").optString("name","Codex"):active.optString("codexName","Codex"),
             "codexAlias", active==null?providerSettings.preference("codex").optString("alias"):active.optString("codexAlias"),
             "sessionModel", active==null?"":active.optString("model"), "sessionEffort",active==null?"":active.optString("effort"),
@@ -1240,6 +1240,21 @@ public final class Engine {
                         ensureEngineIdle(); dev.mobilecodex.app.core.Utf8Files.write(new File(codexHome.root(), "config.toml").toPath(), args.getString("content"));
                         stopCodex(); reply.complete(obj("ok", true), null);
                     }
+                    case "settings.replyLanguage.save" -> {
+                        ensureEngineIdle(); providerSettings.setReplyLanguage(args.getString("language"));
+                        serverThreadId=""; publish(); reply.complete(snapshot(),null);
+                    }
+                    case "settings.claudeEndpoint.read" -> {
+                        if(!linux.status().optBoolean("installed"))throw new IOException("Install the Linux environment first.");
+                        reply.complete(new ClaudeEndpointSettings(context).status(),null);
+                    }
+                    case "settings.claudeEndpoint.save" -> {
+                        ensureRuntimeSettingsIdle();
+                        if(agentRequests.get()>0||!linux.status().optBoolean("installed"))throw new IOException("Stop active agents and install Linux first.");
+                        JSONObject saved = new ClaudeEndpointSettings(context).save(args.optString("baseUrl"),args.optString("token"),args.optBoolean("clear"));
+                        if(agentBridge!=null)agentBridge.close();
+                        reply.complete(saved,null);
+                    }
                     case "settings.provider.save" -> { ensureEngineIdle(); providerSettings.saveDefault(args); publish(); reply.complete(snapshot(),null); }
                     case "settings.local.add" -> { ensureEngineIdle(); providerSettings.addLocal(args); publish(); reply.complete(snapshot(),null); }
                     case "settings.local.remove" -> { ensureEngineIdle(); providerSettings.removeLocal(args.getString("key")); publish(); reply.complete(snapshot(),null); }
@@ -1272,6 +1287,7 @@ public final class Engine {
                             if (remote.isBlank()) rpcParams.remove("threadId"); else rpcParams.put("threadId", remote);
                         }
                         JSONObject result = call(method, rpcParams);
+                        if (method.equals("plugin/list")) result = PluginCatalog.compact(result);
                         // Usage reads and reset-credit redemption may rotate an
                         // expired access/refresh token inside app-server.auth.
                         // Keep the profile copy in sync before the next
@@ -1948,7 +1964,7 @@ public final class Engine {
             + (documents.directDirectory() != null) + ". The exact model requested for this thread is "
             + (model == null || model.isBlank() ? "not available from the runtime" : model)
             + ". When the user asks which model you are, report that exact requested model id."
-            + linuxInstructions(linux.status(), processRelease != null) + ChatIconInstructions.forEnabled(chatIconsEnabled) + WidgetInstructions.forEnabled(providerSettings.widgets());
+            + linuxInstructions(linux.status(), processRelease != null) + ChatIconInstructions.forEnabled(chatIconsEnabled) + WidgetInstructions.forEnabled(providerSettings.widgets()) + providerSettings.replyLanguageInstruction();
     }
     static String linuxInstructions(JSONObject state, boolean officialLinuxRuntime) {
         if (!state.optBoolean("installed") || !state.optBoolean("enabled"))
@@ -4269,7 +4285,7 @@ public final class Engine {
                 context.startForegroundService(new Intent(context, EngineService.class));
                 agentRequest("agents.run",obj("runId",turn.runId,"sessionId",run.local,"memberId",id,"provider","local","mode","chat",
                     "localProfile",profile,"prompt",AgentGroup.agentPrompt(owner,stateless,run.context,chatIconsEnabled)
-                    +"\n로컬 모델은 텍스트 대화 전용입니다. 파일 내용·첨부 이미지·실행 권한은 제공되지 않습니다."+WidgetInstructions.forEnabled(providerSettings.widgets())),
+                    +"\n로컬 모델은 텍스트 대화 전용입니다. 파일 내용·첨부 이미지·실행 권한은 제공되지 않습니다."+WidgetInstructions.forEnabled(providerSettings.widgets())+providerSettings.replyLanguageInstruction()),
                     (result,error)->{if(error!=null)io.execute(()->agentRunEvent(obj("runId",turn.runId,"kind","error","message",unwrap(error).getMessage())));});
                 return;
             }
@@ -4287,7 +4303,7 @@ public final class Engine {
             agentRequest("agents.run", obj("runId", turn.runId, "sessionId", run.local, "memberId", id, "provider", member.optString("provider"),
                 "model", member.optString("model"), "effort", member.optString("effort"), "mode", mode, "projectKey", projectKey,
                 "approvalMode", member.optString("approvalMode", "ask"), "nativeSession", member.optString("nativeSession"),
-                "prompt", AgentGroup.agentPrompt(owner, member, run.context, chatIconsEnabled)+WidgetInstructions.forEnabled(providerSettings.widgets())+handoffPrompt(run,id), "images", run.invitedImages), (result, error) -> {
+                "prompt", AgentGroup.agentPrompt(owner, member, run.context, chatIconsEnabled)+WidgetInstructions.forEnabled(providerSettings.widgets())+handoffPrompt(run,id)+providerSettings.replyLanguageInstruction(), "images", run.invitedImages), (result, error) -> {
                     if (error != null) io.execute(() -> agentRunEvent(obj("runId", turn.runId, "kind", "error", "message", unwrap(error).getMessage())));
                 });
         } catch (Exception e) {
