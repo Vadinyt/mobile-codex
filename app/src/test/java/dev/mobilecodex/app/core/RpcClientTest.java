@@ -98,16 +98,40 @@ public class RpcClientTest {
         workers.shutdownNow();
     }
     @Test public void marketplaceResponseAboveEightMiBDoesNotBreakOtherReplies() throws Exception {
-        String payload = "x".repeat(RpcClient.FRAME_LIMIT + 1);
-        String frames = obj("id", 1, "result", obj("data", payload)).toString() + "\n"
+        String before = "{\"result\":{\"marketplaces\":[{\"name\":\"remote\",\"plugins\":[{\"id\":\"p@remote\",\"interface\":{\"icon\":\"";
+        String after = "\",\"displayName\":\"Café 🐱\"},\"enabled\":true,\"name\":\"p\",\"availability\":\"AVAILABLE\"}]}]},\"id\":1}\n"
             + obj("id", 2, "result", obj("value", "next")).toString() + "\n";
-        try (RpcClient rpc = new RpcClient(new ByteArrayInputStream(frames.getBytes(StandardCharsets.UTF_8)), new ByteArrayOutputStream(), listener(new AtomicReference<>()))) {
+        StartupDiagnostics metrics = new StartupDiagnostics();
+        InputStream frames = new SequenceInputStream(java.util.Collections.enumeration(java.util.List.of(
+            new ByteArrayInputStream(before.getBytes(StandardCharsets.UTF_8)), repeated(40 * 1024 * 1024),
+            new ByteArrayInputStream(after.getBytes(StandardCharsets.UTF_8)))));
+        try (RpcClient rpc = new RpcClient(frames, new ByteArrayOutputStream(), listener(new AtomicReference<>()), metrics)) {
             var market = rpc.request("plugin/list", obj());
             var other = rpc.request("skills/list", obj());
             rpc.start();
-            assertEquals(payload.length(), market.get(10, TimeUnit.SECONDS).getString("data").length());
+            JSONObject row = market.get(15, TimeUnit.SECONDS).getJSONArray("marketplaces").getJSONObject(0)
+                .getJSONArray("plugins").getJSONObject(0);
+            assertEquals("Café 🐱", row.getJSONObject("interface").getString("displayName"));
+            assertFalse(row.getJSONObject("interface").has("icon"));
+            assertEquals("p@remote", row.getString("id"));
+            assertTrue(row.getBoolean("enabled"));
+            assertEquals("AVAILABLE", row.getString("availability"));
+            assertTrue(metrics.snapshot("", "", true, 0, "").getLong("catalogBytes") > 40 * 1024 * 1024);
             assertEquals("next", other.get(10, TimeUnit.SECONDS).getString("value"));
         }
+    }
+    private static InputStream repeated(int bytes) {
+        return new InputStream() {
+            int remaining = bytes;
+            @Override public int read() { return remaining-- > 0 ? 'x' : -1; }
+            @Override public int read(byte[] dst, int offset, int length) {
+                if (remaining <= 0) return -1;
+                int n = Math.min(remaining, length);
+                java.util.Arrays.fill(dst, offset, offset+n, (byte)'x');
+                remaining -= n;
+                return n;
+            }
+        };
     }
     @Test public void oversizedUnrelatedReplyFailsOnlyThatRequestWhileMarketplacePending() throws Exception {
         String large = "é".repeat(RpcClient.FRAME_LIMIT / 2 + 1);
@@ -123,13 +147,12 @@ public class RpcClientTest {
         }
     }
     @Test public void marketplaceStillHasAnAbsoluteLimit() throws Exception {
-        byte[] frame = new byte[RpcClient.MARKETPLACE_LIMIT + 1];
-        java.util.Arrays.fill(frame, (byte)'x');
-        try (RpcClient rpc = new RpcClient(new ByteArrayInputStream(frame), new ByteArrayOutputStream(), listener(new AtomicReference<>()))) {
+        InputStream frame = repeated(RpcClient.MARKETPLACE_LIMIT + 1);
+        try (RpcClient rpc = new RpcClient(frame, new ByteArrayOutputStream(), listener(new AtomicReference<>()))) {
             var market = rpc.request("plugin/list", obj());
             rpc.start();
             ExecutionException failure = assertThrows(ExecutionException.class, () -> market.get(10, TimeUnit.SECONDS));
-            assertTrue(failure.getCause().getMessage().contains("32 MiB"));
+            assertTrue(failure.getCause().getMessage().contains("256 MiB"));
         }
     }
     @Test public void catalogueProjectionPreservesPluginIdentityAndPolicy() throws Exception {

@@ -76,6 +76,30 @@ public final class Engine {
     private Process process;
     // Only this exact process may be released by a widget-only refresh.
     private Process widgetProcess;
+    private static final Set<String> TOOL_LISTS = Set.of("plugin/list", "skills/list", "mcpServerStatus/list");
+    private int toolReads;
+    private Process catalogProcess;
+    // Keep ownership transitions on io. A tools-only process never needs a
+    // foreground service and is released when its last read completes.
+    private void readToolList(String method, JSONObject params, Reply reply) {
+        RpcClient owner = rpc;
+        if (owner == null) { reply.complete(null, new IOException("Codex disconnected. Refresh to retry.")); return; }
+        toolReads++;
+        owner.request(method, params, 60).whenCompleteAsync((result, failure) -> {
+            try {
+                if (owner != rpc) throw new IOException("Codex connection changed. Refresh to retry.");
+                if (failure != null) { reply.complete(null, unwrap(failure)); return; }
+                if (method.equals("plugin/list")) result = PluginCatalog.compact(result);
+                reply.complete(result, null);
+            } catch (Exception error) { reply.complete(null, error); }
+            finally {
+                if (--toolReads == 0 && catalogProcess != null) {
+                    if (catalogProcess == widgetProcess) { releaseWidgetRuntime(); status = t("연결 종료"); publish(); stopServiceIfIdle(); }
+                    catalogProcess = null;
+                }
+            }
+        }, io);
+    }
     private RpcClient rpc;
     private TestTransport testTransport;
     private TestAgentTransport testAgentTransport;
@@ -298,7 +322,7 @@ public final class Engine {
     public void attach(Ui ui) {
         this.ui = ui;
         io.execute(() -> {
-            if (this.ui == ui) { promoteWidgetRuntime(); linuxCodex.check(); }
+            if (this.ui == ui) { promoteIfAllowed(); linuxCodex.check(); }
             else if (this.ui == null && observers.isEmpty()) releaseWidgetRuntime();
             publish();
             if (pendingApproval != null && !pendingApproval.decision.isDone()) ui.approval(pendingApproval);
@@ -339,7 +363,7 @@ public final class Engine {
             publish(); throw error;
         } finally { lastAccountCheckElapsed = SystemClock.elapsedRealtime(); }
     }
-    public void observe(Ui observer) { observers.add(observer); io.execute(() -> { if (observers.contains(observer)) { promoteWidgetRuntime(); observer.event("state", snapshot()); if (pendingApproval != null && !pendingApproval.decision.isDone()) observer.approval(pendingApproval); if (pendingConsultation != null) observer.event("pro.consult", (JSONObject) uiJsonCopy(pendingConsultation.prepared)); requests.forEach((key, request) -> observer.event("server.request", obj("key", key, "method", request.method, "params", requestUiParams(request)))); } else if (ui == null && observers.isEmpty()) releaseWidgetRuntime(); }); }
+    public void observe(Ui observer) { observers.add(observer); io.execute(() -> { if (observers.contains(observer)) { promoteIfAllowed(); observer.event("state", snapshot()); if (pendingApproval != null && !pendingApproval.decision.isDone()) observer.approval(pendingApproval); if (pendingConsultation != null) observer.event("pro.consult", (JSONObject) uiJsonCopy(pendingConsultation.prepared)); requests.forEach((key, request) -> observer.event("server.request", obj("key", key, "method", request.method, "params", requestUiParams(request)))); } else if (ui == null && observers.isEmpty()) releaseWidgetRuntime(); }); }
     public void unobserve(Ui observer) { observers.remove(observer); }
     void setTestTransport(TestTransport value) { testTransport = value; }
     void setTestAgentTransport(TestAgentTransport value) { testAgentTransport = value; }
@@ -490,6 +514,15 @@ public final class Engine {
         if (previous != null && previous.isAlive()) previous.destroy();
     }
     /** A visible consumer or ordinary start takes ownership of a widget-started transport once. */
+    private void promoteIfAllowed() {
+        if (widgetProcess == null || widgetProcess == catalogProcess) return;
+        try { promoteWidgetRuntime(); }
+        catch (IllegalStateException denied) {
+            // Android may revoke foreground eligibility between attach and io.
+            // Leave ownership with the temporary runtime until a user action.
+            if (Build.VERSION.SDK_INT < 31 || !(denied instanceof android.app.ForegroundServiceStartNotAllowedException)) throw denied;
+        }
+    }
     private void promoteWidgetRuntime() {
         if (widgetProcess == null || process != widgetProcess || !ready || !process.isAlive() || rpc == null || rpc.isClosed()) return;
         context.startForegroundService(new Intent(context, EngineService.class));
@@ -1278,13 +1311,23 @@ public final class Engine {
                         stopCodex(); reply.complete(saved, null);
                     }
                     case "rpc" -> {
-                        start();
                         String method = args.getString("method");
+                        boolean list = TOOL_LISTS.contains(method) && testTransport == null;
+                        if (!list) start();
                         JSONObject rpcParams = args.optJSONObject("params") == null ? new JSONObject() : new JSONObject(args.getJSONObject("params").toString());
                         if (rpcParams.has("threadId")) {
                             JSONObject local = session(rpcParams.optString("threadId"));
                             String remote = codexThreadId(local);
                             if (remote.isBlank()) rpcParams.remove("threadId"); else rpcParams.put("threadId", remote);
+                        }
+                        if (list) {
+                            if (ui == null && observers.isEmpty()) throw new IOException("Open Mobile Codex and refresh Tools.");
+                            if (loginInProgress) throw new IOException("Finish signing in and refresh Tools.");
+                            Process previous = widgetProcess;
+                            start(false, false);
+                            if (widgetProcess != null && widgetProcess != previous) catalogProcess = widgetProcess;
+                            readToolList(method, rpcParams, reply);
+                            return;
                         }
                         JSONObject result = call(method, rpcParams);
                         if (method.equals("plugin/list")) result = PluginCatalog.compact(result);
@@ -1712,7 +1755,7 @@ public final class Engine {
             // must not alter their user-facing message or recovery contract.
             if (!spawnAttempted) detail = unwrap(e).getMessage();
             if (replacing) { if (foregroundRuntime) stopCodex(); else releaseWidgetRuntime(); }
-            if (preferred != null && !handshakeCompleted) {
+            if (preferred != null && !handshakeCompleted && !"service_start".equals(diagnostic.stage())) {
                 linuxCodex.reject(preferred);
                 if (!linuxVoiceStartup) {
                     start(restoreConversation, foregroundRuntime);

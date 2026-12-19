@@ -18,11 +18,11 @@ public final class RpcClient implements AutoCloseable {
     }
     // Only a requested marketplace catalogue may exceed the ordinary frame budget.
     static final int FRAME_LIMIT = 8 * 1024 * 1024;
-    static final int MARKETPLACE_LIMIT = 32 * 1024 * 1024;
+    static final int MARKETPLACE_LIMIT = 256 * 1024 * 1024;
     private record Pending(String method, CompletableFuture<JSONObject> result) {}
-    private record Frame(String text, int bytes) {}
+    private record Frame(String text, int bytes, long started) {}
     private static final class FrameLimit extends IOException {
-        FrameLimit(int limit) { super(limit == FRAME_LIMIT ? t("Codex 응답이 8 MiB 제한을 초과했습니다.") : "Codex marketplace response exceeded the 32 MiB limit."); }
+        FrameLimit(int limit) { super(limit == FRAME_LIMIT ? t("Codex 응답이 8 MiB 제한을 초과했습니다.") : "Codex marketplace response exceeded the 256 MiB wire limit."); }
     }
     private final InputStream input;
     private final byte[] readBuffer = new byte[8192];
@@ -128,41 +128,84 @@ public final class RpcClient implements AutoCloseable {
                             continue;
                         }
                     }
+                    Pending request = pending.get(String.valueOf(message.opt("id")));
+                    if (request != null && request.method().equals("plugin/list") && !message.has("method")) {
+                        diagnostics.catalog(frame.bytes(), (System.nanoTime() - frame.started()) / 1_000_000);
+                    }
                     accept(message);
                 }
             }
         } catch (Exception e) { cause = e; }
         disconnect(safeDisconnectCause(cause));
     }
-    private Frame limitedLine() throws IOException {
-        ByteArrayOutputStream line = new ByteArrayOutputStream(8192);
-        // Freeze the budget when the first nonempty fragment arrives; a timeout
-        // does not change the framing of a response already being received.
-        int limit = FRAME_LIMIT;
-        boolean begun = false;
-        while (true) {
-            if (readCount < 0) return null;
-            if (readOffset == readCount) {
+    /** A view ending at one LF. Never expose the next frame to parser read-ahead. */
+    private final class LineInput extends InputStream {
+        private int size;
+        private boolean ended;
+        private final byte[] one = new byte[1];
+        @Override public int read() throws IOException {
+            return read(one, 0, 1) < 0 ? -1 : one[0] & 255;
+        }
+        @Override public int read(byte[] dst, int off, int len) throws IOException {
+            if (len == 0) return 0;
+            if (ended || readCount < 0) return -1;
+            while (readOffset == readCount) {
                 readCount = input.read(readBuffer);
                 readOffset = 0;
-                if (readCount < 0) return line.size() == 0 ? null : new Frame(line.toString("UTF-8"), line.size());
-                if (readCount == 0) continue;
+                if (readCount < 0) return -1;
             }
-            if (!begun) {
-                begun = true;
-                if (pending.values().stream().anyMatch(p -> p.method().equals("plugin/list"))) limit = MARKETPLACE_LIMIT;
-            }
-            int end = readOffset;
-            while (end < readCount && readBuffer[end] != '\n') end++;
-            int count = end - readOffset;
-            if (count > limit - line.size()) throw new FrameLimit(limit);
-            line.write(readBuffer, readOffset, count);
-            readOffset = end;
-            if (end < readCount) {
+            int begin = readOffset, stop = Math.min(readCount, begin + Math.min(len, readBuffer.length));
+            while (readOffset < stop && readBuffer[readOffset] != '\n') readOffset++;
+            int count = readOffset - begin;
+            if (readOffset < readCount && readBuffer[readOffset] == '\n') {
                 readOffset++;
-                return new Frame(line.toString("UTF-8"), line.size());
+                ended = true;
             }
+            if (count == 0) return -1;
+            if (size > MARKETPLACE_LIMIT - count) throw new FrameLimit(MARKETPLACE_LIMIT);
+            size += count;
+            System.arraycopy(readBuffer, begin, dst, off, count);
+            return count;
         }
+    }
+    private static final class Prefix extends ByteArrayOutputStream {
+        Prefix() { super(8192); }
+        InputStream replay() { return new ByteArrayInputStream(buf, 0, count); }
+    }
+    private final byte[] chunk = new byte[8192];
+    private Frame limitedLine() throws IOException {
+        LineInput line = new LineInput();
+        Prefix prefix = new Prefix();
+        long started = 0;
+        boolean catalog = false;
+        int n;
+        while ((n = line.read(chunk)) != -1) {
+            if (prefix.size() == 0) {
+                started = System.nanoTime();
+                catalog = pending.values().stream().anyMatch(p -> p.method().equals("plugin/list"));
+            }
+            if (line.size > FRAME_LIMIT) {
+                if (!catalog) throw new FrameLimit(FRAME_LIMIT);
+                // The first 8 MiB may belong to any RPC. Replay them once and
+                // stream the remainder directly, even when id follows result.
+                InputStream stream = new SequenceInputStream(prefix.replay(),
+                    new SequenceInputStream(new ByteArrayInputStream(chunk, 0, n), line));
+                try {
+                    String projected = CatalogStream.read(stream);
+                    return new Frame(projected, line.size, started);
+                } catch (FrameLimit limit) { throw limit; }
+                catch (IOException invalid) {
+                    // Drain up to the wire bound, without logging parser excerpts.
+                    while (line.read(chunk) != -1) { }
+                    throw new CatalogFailure();
+                }
+            }
+            prefix.write(chunk, 0, n);
+        }
+        return line.size == 0 && !line.ended ? null : new Frame(prefix.toString("UTF-8"), line.size, started);
+    }
+    private static final class CatalogFailure extends IOException {
+        CatalogFailure() { super("Invalid or oversized marketplace metadata. Refresh Plugins to retry."); }
     }
     public void accept(JSONObject msg) {
         String method = msg.optString("method", "");
@@ -193,6 +236,7 @@ public final class RpcClient implements AutoCloseable {
     }
     private static IOException safeDisconnectCause(Throwable error) {
         if (error instanceof EOFException) return new RpcTransportClosed(t("Codex 실행이 종료되어 연결이 끊겼습니다."), null);
+        if (error instanceof CatalogFailure failure) return failure;
         if (error instanceof FrameLimit limit) return limit;
         return new RpcTransportClosed(t("Codex 통신이 끊겼습니다."), null);
     }

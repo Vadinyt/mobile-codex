@@ -2315,3 +2315,28 @@ test('new-chat model defaults are independent of existing session settings',asyn
  w.mobileCodexEvent('state',{...snapshot,threadId:'old-chat',models,sessionModel:'old',sessionEffort:'low',providerDefaults:defaults});
  assert.equal(d.getElementById('model').value,'old');assert.equal(d.getElementById('effort').value,'low');
 });
+
+test('stalled marketplace leaves other tabs usable and a late response cannot overwrite retry', async()=>{
+ let resolve, attempts=0;
+ const {w}=setup({rpc:m=>{
+   if(m.args.method==='plugin/list') {
+     if(++attempts===1)return new Promise(r=>{resolve=r;});
+     return {marketplaces:[{name:'remote',plugins:Array.from({length:120},(_,i)=>({id:String(i),name:'Tool '+i}))}]};
+   }
+   if(m.args.method==='skills/list')return {data:[{skills:[{name:'active skill',path:'/active'}]}]};
+   return {data:[]};
+ }});
+ await tick();const d=w.document;d.getElementById('show-tools').click();await tick();d.getElementById('show-tools-panel').click();await tick();await tick();
+ d.querySelectorAll('.tools-tab')[1].click();
+ assert.match(d.querySelectorAll('.tools-panel')[1].textContent,/active skill/);
+ d.getElementById('refresh-tools').click();await tick();await tick();
+ resolve({marketplaces:[]});await tick();
+ const panel=d.querySelector('.tools-panel');
+ d.querySelector('.tools-tab').click();
+ assert.equal(panel.querySelectorAll('.tool-card').length,50);
+ assert.equal(d.querySelector('.tools-count').textContent,'120');
+ const search=d.querySelector('.tools-search');
+ search.value='Tool 119';search.dispatchEvent(new w.Event('input'));
+ assert.equal(panel.querySelectorAll('.tool-card').length,1);
+ assert.match(panel.textContent,/Tool 119/);
+});

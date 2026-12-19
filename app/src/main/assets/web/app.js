@@ -2790,13 +2790,14 @@
     } catch (error) { target.replaceChildren(); status.textContent = t('사용 한도를 조회할 수 없습니다. ') + error.message; }
     finally { usageLoading = false; $('usage-refresh').disabled = false; }
   }
-  async function listMcpServers() {
+  async function listMcpServers(current) {
     // The documented status response supplies nextCursor. Keep a bounded UI
     // snapshot rather than silently omitting every server after the first page.
     const all=[], seen=new Set(), threadId=state.threadId;
     let cursor;
     for(let page=0;page<5;page++){
       const result=await rpc('mcpServerStatus/list',{limit:100,...(threadId?{threadId}:{}),...(cursor?{cursor}:{})});
+      if (!current()) return {};
       all.push(...(result.data||[]));
       cursor=result.nextCursor;
       if(!cursor||seen.has(cursor))break;
@@ -2808,10 +2809,15 @@
     show('tools-dialog'); const target = $('tools-list');
     const scope = currentToolsScope(), generation = ++toolsGeneration;
     if (toolsScope !== scope) { toolCache.fill(null); toolsScope = scope; }
-    if (!toolCache.some(Boolean)) target.replaceChildren(node('p', t('불러오는 중…'), 'muted'));
     const cwds = state.cwd ? [state.cwd] : [];
-    const results = await Promise.allSettled([rpc('plugin/list', {cwds, ...(force ? {forceRefetch:true} : {})}), rpc('skills/list', {cwds, ...(force ? {forceReload:true} : {})}), listMcpServers()]);
-    if (generation !== toolsGeneration || scope !== currentToolsScope()) return;
+    const results = [null, null, null];
+    const current = () => generation === toolsGeneration && scope === currentToolsScope();
+    const loaders = [
+      () => rpc('plugin/list', {cwds, ...(force ? {forceRefetch:true} : {})}),
+      () => rpc('skills/list', {cwds, ...(force ? {forceReload:true} : {})}),
+      () => listMcpServers(current)
+    ];
+    let pluginLimit = 50;
     target.replaceChildren();
     // Plugins, skills and MCP servers each get a tab; long lists stay searchable instead of one long scroll.
     const titles = [t('플러그인'), t('스킬'), t('MCP 서버')], counts = [0, 0, 0];
@@ -2825,16 +2831,28 @@
     };
     const actions = (c, ...buttons) => { let row = c.querySelector('.tool-card-actions'); if (!row) { row = node('div', null, 'tool-card-actions'); c.append(row); } row.append(...buttons); return row; };
     const group = (title, parent) => { const g = node('div', null, 'tools-group'); g.append(node('h4', title, 'tools-group-title')); parent.append(g); return g; };
-    titles.forEach((title, i) => {
+    function renderPanel(i) {
       const panel = panels[i], result = results[i];
+      counts[i] = 0;
+      panel.replaceChildren();
+      if (!result) {
+        panel.append(node('p', t('불러오는 중…'), 'muted'));
+        return;
+      }
       if (result.status === 'fulfilled') toolCache[i] = result.value;
       const data = result.status === 'fulfilled' ? result.value : toolCache[i];
       if (result.status === 'rejected') { card(t('불러오지 못했습니다'), errorText(result.reason) + (data ? t(' 이전 목록을 표시합니다.') : ''), panel).classList.add('tool-card-notice'); if (!data) return; }
       if (i === 0) {
+        const query = search.value.trim().toLowerCase();
+        let matches = 0;
         for (const market of data.marketplaces || []) {
-          const parent = group(market.interface?.displayName || market.name, panel);
+          let parent;
           for (const plugin of market.plugins || []) {
             counts[0]++;
+            if (query && ![plugin.interface?.displayName, plugin.name, plugin.id, plugin.interface?.shortDescription]
+                .some(value => String(value || '').toLowerCase().includes(query))) continue;
+            if (++matches > pluginLimit) continue;
+            parent ||= group(market.interface?.displayName || market.name, panel);
             const c = card(plugin.interface?.displayName || plugin.name, plugin.interface?.shortDescription || plugin.id, parent);
             if (plugin.installed) c.classList.add(plugin.enabled ? 'is-enabled' : 'is-disabled');
             const params = {pluginName: plugin.name, ...(market.path ? {marketplacePath: market.path} : {remoteMarketplaceName: market.name})};
@@ -2852,6 +2870,11 @@
             }, 'primary-button'));
           }
         }
+        if (matches > pluginLimit) panel.append(button('Show more (' + (matches - pluginLimit) + ')', () => {
+          pluginLimit += 50;
+          renderPanel(0);
+          applyTools();
+        }));
         for (const e of data.marketplaceLoadErrors || []) card(t('마켓플레이스 오류'), errorText(e.message), panel).classList.add('tool-card-notice');
         if (!data.marketplaces?.length) card(t('등록된 플러그인이 없습니다'), t('마켓플레이스를 추가하거나 계정 연결 상태를 확인하세요.'), panel).classList.add('tool-card-notice');
       } else if (i === 1) {
@@ -2876,7 +2899,7 @@
         if (!data.data?.length) card(t('설정된 MCP 서버가 없습니다'), t('서버 설정에서 HTTP 또는 stdio 서버를 추가할 수 있습니다.'), panel).classList.add('tool-card-notice');
         if (data.nextCursor) panel.append(node('p', 'Showing '+counts[2]+' servers; additional results are available.', 'muted'));
       }
-    });
+    }
     const tabButtons = titles.map((title, i) => {
       const b = node('button', null, 'tools-tab'); b.type = 'button'; b.id = 'tools-tab-' + i; b.setAttribute('role', 'tab'); b.dataset.toolsTab = String(i);
       b.append(node('span', title), node('span', String(counts[i]), 'tools-count')); panels[i].setAttribute('aria-labelledby', b.id);
@@ -2888,13 +2911,42 @@
       const query = search.value.trim().toLowerCase(); toolsQuery = search.value;
       tabButtons.forEach((b, i) => { const selected = i === toolsTab; b.setAttribute('aria-selected', String(selected)); b.tabIndex = selected ? 0 : -1; panels[i].hidden = !selected; });
       const panel = panels[toolsTab]; let visible = 0;
-      for (const c of panel.querySelectorAll('.tool-card:not(.tool-card-notice)')) { const match = !query || c.textContent.toLowerCase().includes(query); c.hidden = !match; if (match) visible++; }
+      for (const c of panel.querySelectorAll('.tool-card:not(.tool-card-notice)')) { const match = toolsTab === 0 || !query || c.textContent.toLowerCase().includes(query); c.hidden = !match; if (match) visible++; }
       for (const g of panel.querySelectorAll('.tools-group')) g.hidden = !!query && !g.querySelector('.tool-card:not([hidden])');
-      empty.hidden = !query || visible > 0;
+      empty.hidden = !query || visible > 0 || results[toolsTab]?.status !== 'fulfilled';
     }
-    search.addEventListener('input', applyTools);
+    search.addEventListener('input', () => { pluginLimit = 50; renderPanel(0); applyTools(); });
     target.append(tabs, search, ...panels, empty);
-    applyTools();
+    function refreshPanel(i) {
+      renderPanel(i);
+      panels[i].setAttribute('aria-busy', String(!results[i]));
+      tabButtons[i].querySelector('.tools-count').textContent = results[i] ? String(counts[i]) : '…';
+      applyTools();
+    }
+    async function loadPanel(loader, i) {
+      refreshPanel(i);
+      let timer;
+      try {
+        const deadline = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Timed out. Refresh to retry.')), 75000);
+        });
+        const value = await Promise.race([loader(), deadline]);
+        results[i] = {status:'fulfilled', value};
+      } catch (reason) { results[i] = {status:'rejected', reason}; }
+      finally { clearTimeout(timer); }
+      if (generation !== toolsGeneration) return;
+      if (!current()) {
+        if ($('tools-dialog').open) return loadTools(false);
+        return;
+      }
+      try { refreshPanel(i); }
+      catch (error) {
+        toolCache[i] = null;
+        results[i] = {status:'rejected', reason:error};
+        refreshPanel(i);
+      }
+    }
+    loaders.forEach(loadPanel);
   }
   function elicitationForm(schema, target) {
     const fields = [];
