@@ -169,4 +169,37 @@ public class EngineUsageWidgetLifecycleTest {
         assertSame(child, get("process")); assertTrue(child.alive); assertFalse(rpc.isClosed());
         assertEquals(0, modelReads.get()); assertNull(shadowOf(context).getNextStartedService());
     }
+
+    private CompletableFuture<JSONObject> tool(String method) {
+        CompletableFuture<JSONObject> done = new CompletableFuture<>();
+        engine.handle("rpc", obj("method", method, "params", obj()), (value, error) -> {
+            if (error == null) done.complete(value); else done.completeExceptionally(error);
+        });
+        return done;
+    }
+    @Test public void toolsCanFinishOutOfOrderWithoutAServiceAndReleaseOnlyTheirOwnProcess() throws Exception {
+        engine.setTestTransport(null);
+        set("ready", true); set("ui", UI); set("widgetProcess", child); set("catalogProcess", child);
+        var plugins = tool("plugin/list");
+        var skills = tool("skills/list");
+        drain();
+        rpc.accept(obj("id", 2, "result", obj("data", new JSONArray())));
+        assertEquals(0, skills.get(5, TimeUnit.SECONDS).getJSONArray("data").length());
+        assertFalse(plugins.isDone());
+        assertTrue(child.alive);
+        rpc.accept(obj("id", 1, "result", obj("marketplaces", new JSONArray())));
+        assertTrue(plugins.get(5, TimeUnit.SECONDS).has("marketplaces"));
+        drain();
+        assertNull(shadowOf(context).getNextStartedService());
+        assertFalse(child.alive);
+        assertTrue(rpc.isClosed());
+    }
+    @Test public void detachedToolReadDoesNotLaunchService() throws Exception {
+        engine.setTestTransport(null);
+        var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+            () -> tool("plugin/list").get(5, TimeUnit.SECONDS));
+        assertTrue(failure.getCause().getMessage().contains("refresh Tools"));
+        assertNull(shadowOf(context).getNextStartedService());
+    }
 }
+

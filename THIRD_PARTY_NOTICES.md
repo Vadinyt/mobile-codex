@@ -40,3 +40,9 @@ The Chat WebView icon renderer uses the vocabulary and category mappings from no
 The participant mention rules (`AgentGroup.java`) and provider event normalization (`assets/rooms/provider-events.cjs`) are adapted from CodePet (MIT), source revision eaa10df8b3fb0ab0d6f796f618c158ab5acb4cf8. The original license is included in `assets/rooms/CODEPET-LICENSE`.
 
 Claude Code and Google Antigravity CLI are optional, separately downloaded through their official installers at the user's request. They are not included in the APK and remain subject to their respective license and account terms.
+
+## Jackson Core
+- com.fasterxml.jackson.core:jackson-core:2.19.2, FasterXML and contributors.
+- Streaming JSON parser and generator used to project large plugin listings.
+- Source and notices at https://github.com/FasterXML/jackson-core/tree/jackson-core-2.19.2
+- Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).

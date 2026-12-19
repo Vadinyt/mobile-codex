@@ -2340,3 +2340,17 @@ test('stalled marketplace leaves other tabs usable and a late response cannot ov
  assert.equal(panel.querySelectorAll('.tool-card').length,1);
  assert.match(panel.textContent,/Tool 119/);
 });
+test('marketplace timeout clears loading without blocking skills',async()=>{
+ const {w}=setup({rpc:m=>m.args.method==='plugin/list'?new Promise(()=>{}):{data:[]}});
+ await tick();
+ const original=w.setTimeout.bind(w);
+ w.setTimeout=(fn,ms,...args)=>original(fn,ms===75000?5:ms,...args);
+ const d=w.document;
+ d.getElementById('show-tools').click();await tick();
+ d.getElementById('show-tools-panel').click();await tick();await tick();
+ const panels=d.querySelectorAll('.tools-panel');
+ assert.equal(panels[0].getAttribute('aria-busy'),'false');
+ assert.match(panels[0].textContent,/Timed out/);
+ assert.equal(panels[1].getAttribute('aria-busy'),'false');
+ assert.doesNotMatch(panels[1].textContent,/Timed out/);
+});

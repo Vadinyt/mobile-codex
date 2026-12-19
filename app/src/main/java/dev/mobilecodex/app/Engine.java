@@ -76,14 +76,15 @@ public final class Engine {
     private Process process;
     // Only this exact process may be released by a widget-only refresh.
     private Process widgetProcess;
-    private static final Set<String> TOOL_LISTS = Set.of("plugin/list", "skills/list", "mcpServerStatus/list");
+    private static final Set<String> TOOL_READS = Set.of("plugin/list", "plugin/read", "skills/list", "mcpServerStatus/list");
     private int toolReads;
     private Process catalogProcess;
     // Keep ownership transitions on io. A tools-only process never needs a
     // foreground service and is released when its last read completes.
-    private void readToolList(String method, JSONObject params, Reply reply) {
+    private void readToolData(String method, JSONObject params, Reply reply) {
         RpcClient owner = rpc;
         if (owner == null) { reply.complete(null, new IOException("Codex disconnected. Refresh to retry.")); return; }
+        long startedAt = SystemClock.elapsedRealtime();
         toolReads++;
         owner.request(method, params, 60).whenCompleteAsync((result, failure) -> {
             try {
@@ -93,6 +94,10 @@ public final class Engine {
                 reply.complete(result, null);
             } catch (Exception error) { reply.complete(null, error); }
             finally {
+                if (BuildConfig.CUSTOM_BUILD && method.equals("plugin/list")) {
+                    android.util.Log.i("MobileCodexTools", "plugin/list elapsedMs="
+                        + (SystemClock.elapsedRealtime() - startedAt) + " completed=" + (failure == null));
+                }
                 if (--toolReads == 0 && catalogProcess != null) {
                     if (catalogProcess == widgetProcess) { releaseWidgetRuntime(); status = t("연결 종료"); publish(); stopServiceIfIdle(); }
                     catalogProcess = null;
@@ -1312,7 +1317,7 @@ public final class Engine {
                     }
                     case "rpc" -> {
                         String method = args.getString("method");
-                        boolean list = TOOL_LISTS.contains(method) && testTransport == null;
+                        boolean list = TOOL_READS.contains(method) && testTransport == null;
                         if (!list) start();
                         JSONObject rpcParams = args.optJSONObject("params") == null ? new JSONObject() : new JSONObject(args.getJSONObject("params").toString());
                         if (rpcParams.has("threadId")) {
@@ -1326,7 +1331,7 @@ public final class Engine {
                             Process previous = widgetProcess;
                             start(false, false);
                             if (widgetProcess != null && widgetProcess != previous) catalogProcess = widgetProcess;
-                            readToolList(method, rpcParams, reply);
+                            readToolData(method, rpcParams, reply);
                             return;
                         }
                         JSONObject result = call(method, rpcParams);
@@ -1713,6 +1718,10 @@ public final class Engine {
             }, "codex-stderr"); errors.setDaemon(true); errors.start();
             final RpcClient[] launchedConnection = new RpcClient[1];
             rpc = new RpcClient(process.getInputStream(), process.getOutputStream(), new RpcClient.Listener() {
+                @Override public void catalogRead(int bytes, long millis) {
+                    if (BuildConfig.CUSTOM_BUILD) android.util.Log.i("MobileCodexTools",
+                        "plugin/list wireBytes=" + bytes + " readAndParseMs=" + millis);
+                }
                 @Override public void notification(String method, JSONObject params) { io.execute(() -> { if (process == launched && rpc == launchedConnection[0]) onNotification(method, params); }); }
                 @Override public void request(Object id, String method, JSONObject params) { io.execute(() -> { if (process == launched && rpc == launchedConnection[0]) onRequest(launchedConnection[0], id, method, params); }); }
                 @Override public void disconnected(Throwable error) {

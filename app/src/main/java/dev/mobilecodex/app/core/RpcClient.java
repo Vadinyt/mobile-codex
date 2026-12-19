@@ -15,6 +15,7 @@ public final class RpcClient implements AutoCloseable {
         void notification(String method, JSONObject params);
         void request(Object id, String method, JSONObject params);
         void disconnected(Throwable error);
+        default void catalogRead(int bytes, long millis) {}
     }
     // Only a requested marketplace catalogue may exceed the ordinary frame budget.
     static final int FRAME_LIMIT = 8 * 1024 * 1024;
@@ -130,7 +131,9 @@ public final class RpcClient implements AutoCloseable {
                     }
                     Pending request = pending.get(String.valueOf(message.opt("id")));
                     if (request != null && request.method().equals("plugin/list") && !message.has("method")) {
-                        diagnostics.catalog(frame.bytes(), (System.nanoTime() - frame.started()) / 1_000_000);
+                        long millis = (System.nanoTime() - frame.started()) / 1_000_000;
+                        diagnostics.catalog(frame.bytes(), millis);
+                        listener.catalogRead(frame.bytes(), millis);
                     }
                     accept(message);
                 }
