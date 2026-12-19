@@ -27,7 +27,7 @@
   let characterState = {folderName:'', folderConfigured:false, selectedPackId:'builtin', packs:[{id:'builtin',name:'Builtin',valid:true,icons:{}}]};
   let instructionsOriginal = '', instructionsLoaded = false, instructionsSaving = false, devtoolsCheckResult = null, devtoolsCheckSummary = '', devtoolsChecking = false, usageLoading = false, accountActionStatus = {text:'', error:false};
   let resetCredits = null, resetCreditBusy = false, resetCreditScope = '', resetCreditIdempotencyKey = '', resetCreditSelectedId = '', usageGeneration = 0;
-  const toolCache = [null, null, null];
+  const toolCache = [null, null, null, null];
   let updateState = {}, updateSourceDirty = false, updateRequestPending = false;
   let linuxStatusError = '', linuxRequestPending = false;
   let textSizePercent = 100;
@@ -2810,12 +2810,13 @@
     const scope = currentToolsScope(), generation = ++toolsGeneration;
     if (toolsScope !== scope) { toolCache.fill(null); toolsScope = scope; }
     const cwds = state.cwd ? [state.cwd] : [];
-    const results = [null, null, null];
+    const results = [null, null, null, null];
     const current = () => generation === toolsGeneration && scope === currentToolsScope();
     const loaders = [
       () => rpc('plugin/list', {cwds, marketplaceKinds:['local']}),
       () => rpc('skills/list', {cwds, ...(force ? {forceReload:true} : {})}),
-      () => listMcpServers(current)
+      () => listMcpServers(current),
+      () => rpc('plugin/installed', {cwds})
     ];
     let pluginLimit = 50;
     target.replaceChildren();
@@ -2845,10 +2846,15 @@
       const params = {pluginName, ...(market.path ? {marketplacePath: market.path} : {remoteMarketplaceName: market.name})};
       actions(c, button(t('상세'), async () => { if (!current()) return; const detail = await rpc('plugin/read', params); if (!current()) return; toolDetails(t('플러그인: ') + plugin.name, detail.plugin); }));
       if (plugin.installed && discovery) {
-        c.append(node('p', 'Installed · manage activation in the local list', 'muted'));
+        c.append(node('p', 'Installed · manage in the Plugins list', 'muted'));
       } else if (plugin.installed) {
-        actions(c, button(plugin.enabled ? t('비활성화') : t('활성화'), async () => { await rpc('config/value/write', {keyPath: 'plugins.' + JSON.stringify(plugin.id) + '.enabled', value: !plugin.enabled, mergeStrategy: 'replace'}); await loadTools(); }),
-          button(t('제거'), async () => { if (!confirm(plugin.name + t(' 플러그인을 제거할까요?'))) return; await rpc('plugin/uninstall', {pluginId: plugin.id}); await loadTools(); }, 'secondary-button subtle-danger'));
+        if (market.path) actions(c, button(plugin.enabled ? t('비활성화') : t('활성화'), async () => { if (!current()) return; await rpc('config/value/write', {keyPath: 'plugins.' + JSON.stringify(plugin.id) + '.enabled', value: !plugin.enabled, mergeStrategy: 'replace'}); if (current()) await loadTools(); }));
+        else c.append(node('p', plugin.enabled ? 'Installed · enabled' : 'Installed · not enabled', 'muted'));
+        actions(c, button(t('제거'), async () => {
+          if (!current() || !confirm(plugin.name + t(' 플러그인을 제거할까요?'))) return;
+          await rpc('plugin/uninstall', {pluginId: market.path ? plugin.id : plugin.remotePluginId});
+          if (current()) await loadTools();
+        }, 'secondary-button subtle-danger'));
       } else actions(c, button(t('설치'), async () => {
         if (!current()) return;
         const detail = await rpc('plugin/read', params);
@@ -2925,17 +2931,28 @@
       if (i === 0) panel.append(onlineSection);
       if (!result) {
         panel.append(node('p', t('불러오는 중…'), 'muted'));
-        if (!toolCache[i]) return;
+        if (!toolCache[i] && i !== 0) return;
       }
       if (result?.status === 'fulfilled') toolCache[i] = result.value;
-      const data = result?.status === 'fulfilled' ? result.value : toolCache[i];
-      if (result?.status === 'rejected') { card(t('불러오지 못했습니다'), errorText(result.reason) + (data ? t(' 이전 목록을 표시합니다.') : ''), panel).classList.add('tool-card-notice'); if (!data) return; }
+      const cachedData = result?.status === 'fulfilled' ? result.value : toolCache[i];
+      const data = cachedData || (i === 0 ? {} : null);
+      if (result?.status === 'rejected') { card(t('불러오지 못했습니다'), errorText(result.reason) + (cachedData ? t(' 이전 목록을 표시합니다.') : ''), panel).classList.add('tool-card-notice'); if (!data) return; }
       if (i === 0) {
         const query = search.value.trim().toLowerCase();
         let matches = 0;
-        for (const market of data.marketplaces || []) {
+        const installedResult = results[3];
+        if (installedResult?.status === 'fulfilled') toolCache[3] = installedResult.value;
+        const installed = toolCache[3];
+        if (!installedResult) panel.append(node('p', 'Checking installed online plugins…', 'muted'));
+        if (installedResult?.status === 'rejected') card('Installed online plugins unavailable', errorText(installedResult.reason) + (installed ? ' · Showing previous results.' : ''), panel).classList.add('tool-card-notice');
+        const remoteMarkets = (installed?.marketplaces || []).filter(m => !m.path).map(m => ({...m, plugins:(m.plugins || []).filter(p => p.installed === true)}));
+        const seen = new Set();
+        for (const market of [...remoteMarkets, ...(data.marketplaces || [])]) {
           let parent;
           for (const plugin of market.plugins || []) {
+            const key = JSON.stringify([market.path || market.name, market.path ? plugin.name : plugin.remotePluginId || plugin.id || plugin.name]);
+            if (seen.has(key)) continue;
+            seen.add(key);
             counts[0]++;
             if (query && ![plugin.interface?.displayName, plugin.name, plugin.id, plugin.interface?.shortDescription]
                 .some(value => String(value || '').toLowerCase().includes(query))) continue;
@@ -2950,7 +2967,8 @@
           applyTools();
         }));
         for (const e of data.marketplaceLoadErrors || []) card(t('마켓플레이스 오류'), errorText(e.message), panel).classList.add('tool-card-notice');
-        if (!data.marketplaces?.length) card('No local plugins registered', 'Use online search or add a local marketplace.', panel).classList.add('tool-card-notice');
+        for (const e of installed?.marketplaceLoadErrors || []) card('Installed marketplace error', errorText(e.message), panel).classList.add('tool-card-notice');
+        if (result?.status === 'fulfilled' && installedResult?.status === 'fulfilled' && !counts[0]) card('No plugins registered', 'Use online search or add a local marketplace.', panel).classList.add('tool-card-notice');
       } else if (i === 1) {
         for (const entry of data.data || []) {
           for (const skill of entry.skills || []) {
@@ -2994,11 +3012,12 @@
     function refreshPanel(i) {
       renderPanel(i);
       panels[i].setAttribute('aria-busy', String(!results[i]));
-      tabButtons[i].querySelector('.tools-count').textContent = results[i] || toolCache[i] ? String(counts[i]) : '…';
+      tabButtons[i].querySelector('.tools-count').textContent = (i === 0 ? counts[i] > 0 || ((results[0] || toolCache[0]) && (results[3] || toolCache[3])) : results[i] || toolCache[i]) ? String(counts[i]) : '…';
       applyTools();
     }
     async function loadPanel(loader, i) {
-      refreshPanel(i);
+      const panelIndex = i === 3 ? 0 : i;
+      refreshPanel(panelIndex);
       let timer;
       try {
         const deadline = new Promise((_, reject) => {
@@ -3013,11 +3032,11 @@
         if ($('tools-dialog').open) return loadTools(false);
         return;
       }
-      try { refreshPanel(i); }
+      try { refreshPanel(panelIndex); }
       catch (error) {
         toolCache[i] = null;
         results[i] = {status:'rejected', reason:error};
-        refreshPanel(i);
+        refreshPanel(panelIndex);
       }
     }
     loaders.forEach(loadPanel);

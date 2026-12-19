@@ -18,7 +18,7 @@ android {
             applicationId 'dev.mobilecodex.custom.stable'
             // The workflow identity stays fixed across releases. A rerun has the same code.
             versionCode (1000 + (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger())
-            versionName '0.6.9-custom'
+            versionName '0.6.10-custom'
             manifestPlaceholders = [appLabel: 'Mobile Codex Stable']
         }
         buildConfigField 'boolean', 'CUSTOM_BUILD', customBuild.toString()

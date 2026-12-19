@@ -21,7 +21,7 @@ public final class RpcClient implements AutoCloseable {
     static final int FRAME_LIMIT = 8 * 1024 * 1024;
     static final int MARKETPLACE_LIMIT = 256 * 1024 * 1024;
     private static boolean catalogMethod(String method) {
-        return method.equals("plugin/list") || method.equals("plugin/search");
+        return method.equals("plugin/list") || method.equals("plugin/search") || method.equals("plugin/installed");
     }
     private record Pending(String method, CompletableFuture<JSONObject> result) {}
     private record Frame(String text, int bytes, long started) {}

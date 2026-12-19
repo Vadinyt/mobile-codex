@@ -681,7 +681,7 @@ test('question UI preserves stable question ids and answer array',async()=>{
 test('plugin, skill, MCP screens query real protocol routes',async()=>{
  const {w,calls}=setup();await tick();w.document.getElementById('show-tools').click();await tick();w.document.getElementById('show-tools-panel').click();await tick();await tick();
  const routes=calls.filter(m=>m.action==='rpc').map(m=>m.args.method);
- assert.deepEqual(routes,['plugin/list','skills/list','mcpServerStatus/list']);
+ assert.deepEqual(routes,['plugin/list','skills/list','mcpServerStatus/list','plugin/installed']);
  assert.deepEqual(calls.find(m=>m.args.method==='plugin/list').args.params.marketplaceKinds,['local']);
 
 });
@@ -2380,7 +2380,7 @@ test('online search uses bounded cursor pages, keeps local plugins and never fet
  assert.match(panel.textContent,/Offline plugin/);
  finish({data:[{marketplaceName:'remote',marketplacePath:null,plugin:{name:'Online plugin',id:'online',remotePluginId:'remote-online-id',installed:true,enabled:false}}],nextCursor:'page2'});
  await tick();await tick();assert.match(panel.textContent,/Online plugin/);
- assert.match(panel.textContent,/Installed · manage activation/);
+ assert.match(panel.textContent,/Installed · manage in the Plugins list/);
  const next=[...panel.querySelectorAll('button')].find(b=>b.textContent==='Next page');
  assert.equal(next.hidden,false);next.click();await tick();await tick();
  assert.equal(requests[1].cursor,'page2');assert.equal(requests[1].limit,16);
@@ -2438,4 +2438,23 @@ test('plugin actions use exact remote catalog identity and preserve local manife
  click(remote,'설치');await tick();await tick();
  assert.deepEqual(methods().slice(-2).map(m=>m.method),['plugin/read','plugin/install']);
  assert.ok(methods().slice(-2).every(m=>m.params.pluginName==='plugin_opaque_123'&&m.params.remoteMarketplaceName==='openai-curated-remote'&&!('marketplacePath' in m.params)));
+});
+
+test('installed remote plugins appear independently of local marketplace and uninstall by remote ID', async()=>{
+ let resolveInstalled, removed=false;
+ const {w,calls}=setup({rpc:m=>{
+   if(m.args.method==='plugin/list')return {marketplaces:[{name:'custom',path:'/local/catalog',plugins:[{name:'local',id:'local@custom'}]}]};
+   if(m.args.method==='plugin/installed')return removed ? {marketplaces:[]} : new Promise(r=>{resolveInstalled=r;});
+   if(m.args.method==='plugin/uninstall'){removed=true;return {};}
+   return {data:[]};
+ }});
+ await tick();const d=w.document;d.getElementById('show-tools').click();await tick();d.getElementById('show-tools-panel').click();await tick();await tick();
+ const panel=d.querySelector('.tools-panel');assert.match(panel.textContent,/local/);assert.match(panel.textContent,/Checking installed online/);
+ resolveInstalled({marketplaces:[{name:'openai-curated-remote',path:null,plugins:[{name:'github',id:'github@openai-curated-remote',remotePluginId:'plugin_remote_github',installed:true,enabled:true},{name:'not-installed',id:'other',remotePluginId:'other-id',installed:false}]}]});
+ await tick();await tick();assert.equal(d.querySelector('.tools-count').textContent,'2');
+ assert.match(panel.textContent,/github/);assert.doesNotMatch(panel.textContent,/not-installed/);
+ const card=[...panel.querySelectorAll('.tool-card')].find(c=>c.querySelector('strong')?.textContent==='github');
+ [...card.querySelectorAll('button')].find(b=>b.textContent==='제거').click();await tick();await tick();
+ assert.deepEqual(calls.find(c=>c.args.method==='plugin/uninstall').args.params,{pluginId:'plugin_remote_github'});
+ assert.equal(d.querySelector('.tools-count').textContent,'1');assert.doesNotMatch(d.querySelector('.tools-panel').textContent,/github/);
 });
