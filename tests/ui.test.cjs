@@ -682,6 +682,8 @@ test('plugin, skill, MCP screens query real protocol routes',async()=>{
  const {w,calls}=setup();await tick();w.document.getElementById('show-tools').click();await tick();w.document.getElementById('show-tools-panel').click();await tick();await tick();
  const routes=calls.filter(m=>m.action==='rpc').map(m=>m.args.method);
  assert.deepEqual(routes,['plugin/list','skills/list','mcpServerStatus/list']);
+ assert.deepEqual(calls.find(m=>m.args.method==='plugin/list').args.params.marketplaceKinds,['local']);
+
 });
 test('tool refresh keeps a prior category list when one protocol request fails',async()=>{
  let pluginCalls=0;
@@ -2353,4 +2355,26 @@ test('marketplace timeout clears loading without blocking skills',async()=>{
  assert.match(panels[0].textContent,/Timed out/);
  assert.equal(panels[1].getAttribute('aria-busy'),'false');
  assert.doesNotMatch(panels[1].textContent,/Timed out/);
+});
+
+test('online catalogue is opt-in and cached local plugins remain available while it loads',async()=>{
+ let finish, requests=[];
+ const {w}=setup({rpc:m=>{
+   if(m.args.method==='plugin/list'){
+     requests.push(m.args.params);
+     if(requests.length===1)return {marketplaces:[{name:'local',plugins:[{name:'Offline plugin',id:'offline'}]}]};
+     return new Promise(r=>{finish=r;});
+   }
+   return {data:[]};
+ }});
+ await tick();const d=w.document;d.getElementById('show-tools').click();await tick();d.getElementById('show-tools-panel').click();await tick();await tick();
+ assert.deepEqual(requests[0].marketplaceKinds,['local']);
+ const online=[...d.querySelectorAll('.tools-panel button')].find(b=>b.textContent==='Load online marketplace');
+ online.click();await tick();
+ assert.equal(requests[1].marketplaceKinds,undefined);
+ assert.equal(requests[1].forceRefetch,true);
+ assert.match(d.querySelector('.tools-panel').textContent,/Offline plugin/);
+ finish({marketplaces:[{name:'remote',plugins:[{name:'Online plugin',id:'online'}]}]});
+ await tick();await tick();
+ assert.match(d.querySelector('.tools-panel').textContent,/Online plugin/);
 });

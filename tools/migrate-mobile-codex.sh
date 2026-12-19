@@ -67,7 +67,16 @@ done
 # Never follow the guest's absolute symlinks when assigning Android ownership.
 chown -hR "$uid:$uid" "$stage/files" "$stage/shared_prefs"
 [ -f "$stage/files/linux/rootfs/.mobile-codex-ready" ] || fail 'Copy did not complete.'
-restorecon -RF "$stage/files" "$stage/shared_prefs"
+# restorecon on staging paths can assign the generic s0 label, losing the
+# destination app's MCS categories. Read the actual installed app label.
+label=$(ls -Zd "$dst" | awk 'NR == 1 {print $1}')
+case "$label" in u:object_r:app_data_file:s0:c[0-9]*) ;; *) fail 'Cannot determine Stable SELinux categories.' ;; esac
+# Physical traversal and -h are essential: absolute guest links must not
+# resolve against Android's filesystem.
+find "$stage/files" "$stage/shared_prefs" -exec chcon -h "$label" {} +
+for dir in "$stage/files" "$stage/shared_prefs" "$stage/files/linux/rootfs"; do
+  [ "$(ls -Zd "$dir" | awk 'NR == 1 {print $1}')" = "$label" ] || fail 'SELinux labeling did not complete.'
+done
 [ ! -e "$dst/files" ] && [ ! -e "$dst/shared_prefs" ] || fail 'Stable opened during copy.'
 mv "$stage/shared_prefs" "$dst/shared_prefs"
 if ! mv "$stage/files" "$dst/files"; then

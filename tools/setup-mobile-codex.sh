@@ -15,7 +15,7 @@ install_helper() {
   mv -f "$data" "$HOME/$3"
 }
 install_helper mobile-codex-update.sh debb8c2a2ded266177832210f47232077972f050a71bca3839c6ac4500189530 mc-update.sh
-install_helper migrate-mobile-codex.sh 1ca6e0dbcb488971003028ae177643e14dcb1cde64fa9c7ff6d3b1b1c1ee7823 mc-migrate.sh
+install_helper migrate-mobile-codex.sh 47a2e42929b0d963a146e4b8298a62144e1bd5cd434d994cda3fd06de5807e47 mc-migrate.sh
 if [[ -f $HOME/.mobile-codex-signing/release.p12 ]]; then
   bash "$HOME/mc-update.sh" update
 else

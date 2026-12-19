@@ -86,7 +86,12 @@ public final class Engine {
         if (owner == null) { reply.complete(null, new IOException("Codex disconnected. Refresh to retry.")); return; }
         long startedAt = SystemClock.elapsedRealtime();
         toolReads++;
-        owner.request(method, params, 60).whenCompleteAsync((result, failure) -> {
+        // Only online catalogue discovery receives a longer bounded deadline.
+        // Local tools and ordinary RPCs retain their normal timeout.
+        JSONArray kinds = params.optJSONArray("marketplaceKinds");
+        boolean onlineCatalog = method.equals("plugin/list") &&
+            !(kinds != null && kinds.length() == 1 && "local".equals(kinds.optString(0)));
+        owner.request(method, params, onlineCatalog ? 180 : 60).whenCompleteAsync((result, failure) -> {
             try {
                 if (owner != rpc) throw new IOException("Codex connection changed. Refresh to retry.");
                 if (failure != null) { reply.complete(null, unwrap(failure)); return; }
@@ -96,7 +101,8 @@ public final class Engine {
             finally {
                 if (BuildConfig.CUSTOM_BUILD && method.equals("plugin/list")) {
                     android.util.Log.i("MobileCodexTools", "plugin/list elapsedMs="
-                        + (SystemClock.elapsedRealtime() - startedAt) + " completed=" + (failure == null));
+                        + (SystemClock.elapsedRealtime() - startedAt) + " completed=" + (failure == null)
+                        + " " + owner.frameProgress());
                 }
                 if (--toolReads == 0 && catalogProcess != null) {
                     if (catalogProcess == widgetProcess) { releaseWidgetRuntime(); status = t("연결 종료"); publish(); stopServiceIfIdle(); }

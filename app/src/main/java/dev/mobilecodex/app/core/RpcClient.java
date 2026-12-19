@@ -28,6 +28,14 @@ public final class RpcClient implements AutoCloseable {
     private final InputStream input;
     private final byte[] readBuffer = new byte[8192];
     private int readOffset, readCount;
+    private volatile int frameBytes;
+    private volatile long lastFrameByteNanos;
+    /** Numeric-only diagnostics; never include RPC payloads or credentials. */
+    public String frameProgress() {
+        long last = lastFrameByteNanos;
+        return "partialFrameBytes=" + frameBytes + " lastByteAgeMs="
+            + (last == 0 ? -1 : (System.nanoTime() - last) / 1_000_000);
+    }
     private final Writer output;
     private final Listener listener;
     private final AtomicLong ids = new AtomicLong(1);
@@ -167,6 +175,8 @@ public final class RpcClient implements AutoCloseable {
             if (count == 0) return -1;
             if (size > MARKETPLACE_LIMIT - count) throw new FrameLimit(MARKETPLACE_LIMIT);
             size += count;
+            frameBytes = size;
+            lastFrameByteNanos = System.nanoTime();
             System.arraycopy(readBuffer, begin, dst, off, count);
             return count;
         }
@@ -177,6 +187,8 @@ public final class RpcClient implements AutoCloseable {
     }
     private final byte[] chunk = new byte[8192];
     private Frame limitedLine() throws IOException {
+        frameBytes = 0;
+        lastFrameByteNanos = 0;
         LineInput line = new LineInput();
         Prefix prefix = new Prefix();
         long started = 0;

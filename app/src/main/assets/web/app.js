@@ -35,7 +35,7 @@
     return new Promise((resolve, reject) => {
       if (!window.Native) return reject(new Error(t('Android 앱에서 실행해 주세요.')));
       const id = String(++seq);
-      const timer = setTimeout(() => { pending.delete(id); reject(new Error(t('요청 시간이 초과되었습니다. 상태를 확인하고 다시 시도해 주세요.'))); }, ['files.mutate','recovery.restore','updates.install','agents.providers.check'].includes(action) ? 610000 : 150000);
+      const timer = setTimeout(() => { pending.delete(id); reject(new Error(t('요청 시간이 초과되었습니다. 상태를 확인하고 다시 시도해 주세요.'))); }, ['files.mutate','recovery.restore','updates.install','agents.providers.check'].includes(action) ? 610000 : action === 'rpc' && args.method === 'plugin/list' ? 210000 : 150000);
       pending.set(id, {resolve, reject, timer});
       window.Native.postMessage(JSON.stringify({id, action, args}));
     });
@@ -2805,7 +2805,7 @@
     }
     return {data:all,nextCursor:cursor};
   }
-  async function loadTools(force = false) {
+  async function loadTools(force = false, online = force) {
     show('tools-dialog'); const target = $('tools-list');
     const scope = currentToolsScope(), generation = ++toolsGeneration;
     if (toolsScope !== scope) { toolCache.fill(null); toolsScope = scope; }
@@ -2813,7 +2813,7 @@
     const results = [null, null, null];
     const current = () => generation === toolsGeneration && scope === currentToolsScope();
     const loaders = [
-      () => rpc('plugin/list', {cwds, ...(force ? {forceRefetch:true} : {})}),
+      () => rpc('plugin/list', {cwds, ...(online ? (force ? {forceRefetch:true} : {}) : {marketplaceKinds:['local']})}),
       () => rpc('skills/list', {cwds, ...(force ? {forceReload:true} : {})}),
       () => listMcpServers(current)
     ];
@@ -2835,13 +2835,18 @@
       const panel = panels[i], result = results[i];
       counts[i] = 0;
       panel.replaceChildren();
-      if (!result) {
-        panel.append(node('p', t('불러오는 중…'), 'muted'));
-        return;
+      if (i === 0) {
+        const onlineButton = button('Load online marketplace', () => loadTools(true, true));
+        onlineButton.disabled = !result;
+        panel.append(onlineButton);
       }
-      if (result.status === 'fulfilled') toolCache[i] = result.value;
-      const data = result.status === 'fulfilled' ? result.value : toolCache[i];
-      if (result.status === 'rejected') { card(t('불러오지 못했습니다'), errorText(result.reason) + (data ? t(' 이전 목록을 표시합니다.') : ''), panel).classList.add('tool-card-notice'); if (!data) return; }
+      if (!result) {
+        panel.append(node('p', i === 0 && online ? 'Fetching online marketplace… Cached plugins remain available.' : t('불러오는 중…'), 'muted'));
+        if (!toolCache[i]) return;
+      }
+      if (result?.status === 'fulfilled') toolCache[i] = result.value;
+      const data = result?.status === 'fulfilled' ? result.value : toolCache[i];
+      if (result?.status === 'rejected') { card(t('불러오지 못했습니다'), errorText(result.reason) + (data ? t(' 이전 목록을 표시합니다.') : ''), panel).classList.add('tool-card-notice'); if (!data) return; }
       if (i === 0) {
         const query = search.value.trim().toLowerCase();
         let matches = 0;
@@ -2915,12 +2920,12 @@
       for (const g of panel.querySelectorAll('.tools-group')) g.hidden = !!query && !g.querySelector('.tool-card:not([hidden])');
       empty.hidden = !query || visible > 0 || results[toolsTab]?.status !== 'fulfilled';
     }
-    search.addEventListener('input', () => { pluginLimit = 50; renderPanel(0); applyTools(); });
+    search.addEventListener('input', () => { if (!current()) return; pluginLimit = 50; renderPanel(0); applyTools(); });
     target.append(tabs, search, ...panels, empty);
     function refreshPanel(i) {
       renderPanel(i);
       panels[i].setAttribute('aria-busy', String(!results[i]));
-      tabButtons[i].querySelector('.tools-count').textContent = results[i] ? String(counts[i]) : '…';
+      tabButtons[i].querySelector('.tools-count').textContent = results[i] || toolCache[i] ? String(counts[i]) : '…';
       applyTools();
     }
     async function loadPanel(loader, i) {
@@ -2928,7 +2933,7 @@
       let timer;
       try {
         const deadline = new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error('Timed out. Refresh to retry.')), 75000);
+          timer = setTimeout(() => reject(new Error('Timed out. Refresh to retry.')), i === 0 && online ? 195000 : 75000);
         });
         const value = await Promise.race([loader(), deadline]);
         results[i] = {status:'fulfilled', value};
