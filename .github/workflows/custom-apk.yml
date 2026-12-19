@@ -1,0 +1,93 @@
+name: Mobile Codex Custom test APK
+on:
+  push:
+    branches: [feature/v0.6.4-custom]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: custom-apk-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            **/*.gradle
+            gradle.properties
+            gradle/wrapper/gradle-wrapper.properties
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.23.4'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0'
+          log-accepted-android-sdk-licenses: false
+      - run: python3 -m pip install -r tools/requirements-devtools.txt
+      - name: Restore exact prepared runtime
+        id: prepared
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            app/src/main/jniLibs/
+            app/src/main/assets/runtime/
+            app/src/main/assets/devtools/
+          key: prepared-runtime-v1-${{ runner.os }}-ndk28.2.13676358-${{ hashFiles('tools/runtime-lock.json', 'tools/devtools-lock.json', 'tools/requirements-devtools.txt', 'tools/prepare_runtime.py', 'tools/prepare_devtools.py', 'tools/build_native.py', 'tools/native/**') }}
+      - name: Prepare pinned Android runtimes on cache miss
+        env:
+          RUNTIME_INPUTS: ${{ hashFiles('tools/runtime-lock.json', 'tools/devtools-lock.json', 'tools/requirements-devtools.txt', 'tools/prepare_runtime.py', 'tools/prepare_devtools.py', 'tools/build_native.py', 'tools/native/**') }}
+        if: steps.prepared.outputs.cache-hit != 'true'
+        run: |
+          sdkmanager 'ndk;28.2.13676358'
+          python3 tools/prepare_runtime.py
+          python3 tools/build_native.py --ndk "$ANDROID_HOME/ndk/28.2.13676358"
+          # The old Termux pool no longer retains every locked package. The
+          # published APK contains the verified output for this exact input set.
+          if [ "$RUNTIME_INPUTS" = bc4af22c0fef22041450feb41db000ac43535801009a499da989df38de0e53a9 ]; then
+            curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' \
+              -o "$RUNNER_TEMP/devtools-base.apk" \
+              https://github.com/nokryong/mobile-codex/releases/download/v0.3.9/mobile-codex-0.3.9-arm64.apk
+            python3 tools/restore_release_devtools.py "$RUNNER_TEMP/devtools-base.apk"
+          else
+            python3 tools/prepare_devtools.py
+          fi
+      - name: Verify prepared runtime even on cache hit
+        run: |
+          python3 tools/prepare_devtools.py --verify
+          test -f app/src/main/assets/devtools/manifest.json
+          PYTHONPATH=tests python3 -m unittest test_devtools.DevtoolsPackagingTests.test_real_prepared_runtime_contract
+      - name: Run source and UI tests
+        run: |
+          npm ci --ignore-scripts
+          npm test
+          python3 -m unittest discover -s tests -p 'test_*.py'
+      - name: Test Android and build independent custom release
+        run: |
+          ./gradlew --no-daemon --build-cache testDebugUnitTest lintDebug
+          ./gradlew --no-daemon --build-cache -PmobileCodexCustom=true assembleRelease lintRelease
+      - name: Sign standalone test APK (ephemeral identity)
+        run: |
+          set -eu
+          store="$RUNNER_TEMP/custom-test.jks"
+          password="$(openssl rand -hex 24)"
+          keytool -genkeypair -keystore "$store" -storepass "$password" -keypass "$password"             -alias custom-test -keyalg RSA -keysize 3072 -validity 365 -dname "CN=Mobile Codex Custom Test"
+          mkdir -p artifacts/custom
+          APK=artifacts/custom/mobile-codex-0.6.4-custom-arm64.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$store" --ks-key-alias custom-test             --ks-pass "pass:$password" --key-pass "pass:$password" --out "$APK" app/build/outputs/apk/release/app-release-unsigned.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | grep -F "package: name='dev.mobilecodex.custom'"
+          (cd artifacts/custom && sha256sum *.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mobile-codex-custom-test-apk
+          path: artifacts/custom/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
