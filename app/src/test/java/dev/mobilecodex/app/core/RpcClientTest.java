@@ -156,18 +156,19 @@ public class RpcClientTest {
         }
     }
     @Test public void catalogueProjectionPreservesPluginIdentityAndPolicy() throws Exception {
-        JSONObject plugin = obj("id", "example@market", "name", "example", "installed", true, "enabled", false,
+        JSONObject plugin = obj("id", "example@market", "name", "example", "remotePluginId", "remote_example_123", "installed", true, "enabled", false,
             "availability", "DISABLED_BY_ADMIN", "interface", obj("displayName", "Example", "shortDescription", "Desc", "icon", "large"));
         JSONObject catalog = obj("marketplaces", array(obj("name", "market", "path", "/market", "plugins", array(plugin))));
         JSONObject compact = PluginCatalog.compact(catalog);
         JSONObject row = compact.getJSONArray("marketplaces").getJSONObject(0).getJSONArray("plugins").getJSONObject(0);
         assertEquals("example@market", row.getString("id"));
+        assertEquals("remote_example_123", row.getString("remotePluginId"));
         assertEquals("DISABLED_BY_ADMIN", row.getString("availability"));
         assertEquals("Example", row.getJSONObject("interface").getString("displayName"));
         assertFalse(row.getJSONObject("interface").has("icon"));
     }
     @Test public void oversizedSearchPagePreservesCursorAndIdentity() throws Exception {
-        String before = "{\"result\":{\"data\":[{\"marketplaceName\":\"remote\",\"marketplacePath\":null,\"plugin\":{\"id\":\"p@remote\",\"name\":\"p\",\"installed\":true,\"interface\":{\"logo\":\"";
+        String before = "{\"result\":{\"data\":[{\"marketplaceName\":\"remote\",\"marketplacePath\":null,\"plugin\":{\"id\":\"p@remote\",\"name\":\"p\",\"remotePluginId\":\"remote_p_456\",\"installed\":true,\"interface\":{\"logo\":\"";
         String after = "\",\"displayName\":\"Plugin\"},\"availability\":\"AVAILABLE\"}}],\"nextCursor\":\"token\"},\"id\":1}\n"
             + obj("id", 2, "result", obj("value", "next")).toString() + "\n";
         InputStream frames = new SequenceInputStream(java.util.Collections.enumeration(java.util.List.of(
@@ -184,6 +185,7 @@ public class RpcClientTest {
             assertTrue(entry.isNull("marketplacePath"));
             JSONObject plugin = entry.getJSONObject("plugin");
             assertEquals("p@remote", plugin.getString("id"));
+            assertEquals("remote_p_456", plugin.getString("remotePluginId"));
             assertTrue(plugin.getBoolean("installed"));
             assertEquals("AVAILABLE", plugin.getString("availability"));
             assertEquals("Plugin", plugin.getJSONObject("interface").getString("displayName"));

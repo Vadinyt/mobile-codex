@@ -2362,12 +2362,12 @@ test('online search uses bounded cursor pages, keeps local plugins and never fet
  const {w}=setup({rpc:m=>{
    if(m.args.method==='plugin/list'){
      lists.push(m.args.params);
-     return {marketplaces:[{name:'local',plugins:[{name:'Offline plugin',id:'offline'}]}]};
+     return {marketplaces:[{name:'local',path:'/local/catalog',plugins:[{name:'Offline plugin',id:'offline'}]}]};
    }
    if(m.args.method==='plugin/search'){
      requests.push(m.args.params);
      if(requests.length===1)return new Promise(r=>{finish=r;});
-     return {data:[{marketplaceName:'remote',marketplacePath:null,plugin:{name:'Second page',id:'second'}}],nextCursor:'page2'};
+     return {data:[{marketplaceName:'remote',marketplacePath:null,plugin:{name:'Second page',id:'second',remotePluginId:'remote-second-id'}}],nextCursor:'page2'};
    }
    return {data:[]};
  }});
@@ -2378,7 +2378,7 @@ test('online search uses bounded cursor pages, keeps local plugins and never fet
  query.value='github';search.click();await tick();
  assert.equal(requests[0].searchTerm,'github');assert.equal(requests[0].limit,16);assert.equal(requests[0].cursor,undefined);
  assert.match(panel.textContent,/Offline plugin/);
- finish({data:[{marketplaceName:'remote',marketplacePath:null,plugin:{name:'Online plugin',id:'online',installed:true,enabled:false}}],nextCursor:'page2'});
+ finish({data:[{marketplaceName:'remote',marketplacePath:null,plugin:{name:'Online plugin',id:'online',remotePluginId:'remote-online-id',installed:true,enabled:false}}],nextCursor:'page2'});
  await tick();await tick();assert.match(panel.textContent,/Online plugin/);
  assert.match(panel.textContent,/Installed · manage activation/);
  const next=[...panel.querySelectorAll('button')].find(b=>b.textContent==='Next page');
@@ -2404,4 +2404,38 @@ test('failed or stale online search cannot replace local lists or a new dialog',
  enter();await tick();d.getElementById('refresh-tools').click();await tick();await tick();enter();await tick();await tick();
  finish({data:[{marketplaceName:'remote',plugin:{name:'Stale response',id:'stale'}}]});await tick();await tick();
  const panel=d.querySelector('.tools-panel');assert.match(panel.textContent,/Remote unavailable/);assert.match(panel.textContent,/Local plugin/);assert.doesNotMatch(panel.textContent,/Stale response/);
+});
+
+test('plugin actions use exact remote catalog identity and preserve local manifest identity', async()=>{
+ const {w,calls}=setup({rpc:m=>{
+   if(m.args.method==='plugin/list')return {marketplaces:[{name:'local',path:'/local/catalog',plugins:[{name:'local-slug',id:'local-slug@local',remotePluginId:'unused-remote-id'}]}]};
+   if(m.args.method==='plugin/search')return {data:[
+     {marketplaceName:'openai-curated-remote',marketplacePath:null,plugin:{name:'github',id:'github@openai-curated-remote',remotePluginId:'plugin_opaque_123'}},
+     {marketplaceName:'openai-curated-remote',marketplacePath:null,plugin:{name:'missing-id',id:'missing-id@openai-curated-remote'}}
+   ]};
+   if(m.args.method==='plugin/read')return {plugin:{description:'Fixture plugin',skills:[],mcpServers:[],hooks:[]}};
+   if(m.args.method==='plugin/install')return {appsNeedingAuth:[]};
+   return {data:[]};
+ }});
+ await tick();const d=w.document;
+ d.getElementById('show-tools').click();await tick();d.getElementById('show-tools-panel').click();await tick();await tick();
+ const findCard=name=>[...d.querySelectorAll('.tools-panel .tool-card')].find(c=>c.querySelector('strong')?.textContent===name);
+ const click=(card,label)=>[...card.querySelectorAll('button')].find(b=>b.textContent===label).click();
+ const local=findCard('local-slug');
+ click(local,'상세');await tick();
+ const methods=()=>calls.filter(c=>c.action==='rpc'&&['plugin/read','plugin/install'].includes(c.args.method)).map(c=>c.args);
+ assert.deepEqual(methods().at(-1).params,{pluginName:'local-slug',marketplacePath:'/local/catalog'});
+ click(local,'설치');await tick();await tick();
+ assert.deepEqual(methods().at(-1).params,{pluginName:'local-slug',marketplacePath:'/local/catalog'});
+ assert.equal(methods().at(-1).method,'plugin/install');
+ const panel=d.querySelector('.tools-panel');
+ panel.querySelector('[aria-label="Search online marketplace"]').value='github';
+ [...panel.querySelectorAll('button')].find(b=>b.textContent==='Search online').click();await tick();await tick();
+ const missing=findCard('missing-id');assert.match(missing.textContent,/Missing plugin identifier/);assert.equal(missing.querySelectorAll('button').length,0);
+ const remote=findCard('github');
+ click(remote,'상세');await tick();
+ assert.deepEqual(methods().at(-1).params,{pluginName:'plugin_opaque_123',remoteMarketplaceName:'openai-curated-remote'});
+ click(remote,'설치');await tick();await tick();
+ assert.deepEqual(methods().slice(-2).map(m=>m.method),['plugin/read','plugin/install']);
+ assert.ok(methods().slice(-2).every(m=>m.params.pluginName==='plugin_opaque_123'&&m.params.remoteMarketplaceName==='openai-curated-remote'&&!('marketplacePath' in m.params)));
 });

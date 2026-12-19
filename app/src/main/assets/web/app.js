@@ -2835,7 +2835,14 @@
       const c = card(plugin.interface?.displayName || plugin.name, plugin.interface?.shortDescription || plugin.id, parent);
       if (discovery) c.querySelector('.tool-card-main').append(node('small', market.name, 'tool-card-path'));
       if (plugin.installed && !discovery) c.classList.add(plugin.enabled ? 'is-enabled' : 'is-disabled');
-      const params = {pluginName: plugin.name, ...(market.path ? {marketplacePath: market.path} : {remoteMarketplaceName: market.name})};
+      // The remote protocol overloads pluginName with the catalogue's opaque
+      // remotePluginId. The local protocol still expects the name in its manifest.
+      const pluginName = market.path ? plugin.name : plugin.remotePluginId;
+      if (typeof pluginName !== 'string' || !pluginName.trim()) {
+        c.append(node('p', 'Missing plugin identifier. Refresh or search again before installing.', 'muted tool-card-error'));
+        return;
+      }
+      const params = {pluginName, ...(market.path ? {marketplacePath: market.path} : {remoteMarketplaceName: market.name})};
       actions(c, button(t('상세'), async () => { if (!current()) return; const detail = await rpc('plugin/read', params); if (!current()) return; toolDetails(t('플러그인: ') + plugin.name, detail.plugin); }));
       if (plugin.installed && discovery) {
         c.append(node('p', 'Installed · manage activation in the local list', 'muted'));
