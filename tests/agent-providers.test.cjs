@@ -340,3 +340,34 @@ test('AGY image relay is turn-scoped and cannot expose a project tool in chat mo
  controller.abort();await rejected;
  await assert.rejects(call('stale-key'));
 });
+
+
+test('Claude chat attachment tools relay only scoped read requests, never project tools',{timeout:10000},async t=>{
+ const calls=[];
+ const provider=new CliProvider('claude',{root:'.',host:async(method,params)=>{
+  calls.push({method,params});
+  if(method!=='attachment'||params.arguments.path!=='attachment://example')throw new Error('Not authorized');
+  return {text:'attached contents'};
+ },emit:()=>{}});
+ provider.launch=async()=>spawn(process.execPath,['-e','process.stdin.resume()'],{stdio:['pipe','pipe','pipe']});
+ t.after(()=>provider.close());
+ const controller=new AbortController();
+ const pending=provider.run({room:{id:'room',runId:'turn',mode:'chat',projectKey:''},member:{id:'claude',session:{id:''}},
+   prompt:'inspect attachment',signal:controller.signal,event:()=>{}});
+ const rejected=assert.rejects(pending);
+ let s;
+ while(!(s=provider.sessions.get('room-claude'))?.turn)await new Promise(r=>setTimeout(r,5));
+ const port=s.server.address().port,token=s.token;
+ const relay=(payload)=>httpCall(port,token,{attachmentServer:true,...payload});
+ assert.deepEqual((await relay({action:'list'})).body.tools.map(v=>v.name),['list_attached_files','read_attached_file']);
+ assert.equal((await relay({action:'call',name:'mobile_read',arguments:{path:'private'}})).code,403);
+ assert.equal((await relay({action:'call',name:'read_attached_file',arguments:{path:'private'}})).code,403);
+ assert.equal((await relay({action:'call',name:'read_attached_file',arguments:{path:'attachment://example',extra:true}})).code,403);
+ assert.deepEqual((await relay({action:'call',name:'read_attached_file',arguments:{path:'attachment://example'}})).body,
+   {content:[{type:'text',text:'{"text":"attached contents"}'}]});
+ assert.equal(calls.length,2);
+ assert.equal(calls[1].params.runId,'turn');
+ assert.equal(calls[1].params.roomId,'room');
+ assert.equal((await httpCall(port,token,{action:'call',name:'mobile_read',arguments:{path:'private'}})).code,403);
+ controller.abort();await rejected;
+});

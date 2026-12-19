@@ -17,6 +17,10 @@ function lines(stream, receive, failure) {
 const visionTypes=new Set(['image/png','image/jpeg','image/webp']);
 const imageTool={name:'read_attached_images',description:'View the images explicitly attached to the current user message. Returns image content, not filenames. Uses no external files.',
   inputSchema:{type:'object',properties:{key:{type:'string',description:'Attachment key from the current message'}},required:['key'],additionalProperties:false}};
+const fileTools = [
+  {name:'list_attached_files',description:'List files and directories inside the ZIP attachment at the virtual path shown in the current user attachment manifest.'},
+  {name:'read_attached_file',description:'Read UTF-8 text from a current user attachment or ZIP entry (bounded preview).'}
+].map(tool=>({...tool,inputSchema:{type:'object',properties:{path:{type:'string',description:'Exact virtual attachment path from the manifest or listing',maxLength:4096}},required:['path'],additionalProperties:false}}));
 function turnImages(images) {
   if(images===undefined)return [];
   if(!Array.isArray(images)||images.length>6)throw new Error('이미지 첨부 데이터가 올바르지 않습니다.');
@@ -236,12 +240,18 @@ class CliProvider {
         // MCP clients can cache the catalog at session startup. Only the call, not
         // discovery, requires the active turn and its unguessable image key.
         if(p.attachmentServer===true) {
-          if(this.id!=='agy')throw new Error('지원하지 않는 첨부 도구입니다.');
-          if(p.action==='list')result={tools:[imageTool]};
-          else if(p.action==='call'&&p.name===imageTool.name&&turn&&!turn.signal.aborted&&
+          if(p.action==='list')result={tools:[...(this.id==='agy'?[imageTool]:[]),...fileTools]};
+          else if(p.action==='call'&&turn&&!turn.signal.aborted&&fileTools.some(tool=>tool.name===p.name)
+              &&typeof p.arguments?.path==='string'&&p.arguments.path.length<=4096&&Object.keys(p.arguments).length===1) {
+            const {room}=turn;
+            const value=await this.host('attachment',{roomId:room.id,runId:room.runId,mode:room.mode,projectKey:room.projectKey,name:p.name,arguments:p.arguments});
+            if(turn.signal.aborted||s.turn!==turn)throw new Error('Turn ended.');
+            result={content:[{type:'text',text:JSON.stringify(value)}]};
+          }
+          else if(this.id==='agy'&&p.action==='call'&&p.name===imageTool.name&&turn&&!turn.signal.aborted&&
             turn.imageKey&&p.arguments?.key===turn.imageKey&&Object.keys(p.arguments).length===1)
             result={content:turn.images.map(({mime,data})=>({type:'image',mimeType:mime,data}))};
-          else throw new Error('현재 메시지에 열 수 있는 이미지가 없습니다.');
+          else throw new Error('Attachment not available for this turn.');
           res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(result));return;
         }
         if(!turn||turn.signal.aborted)throw new Error('발언이 종료되었습니다.');

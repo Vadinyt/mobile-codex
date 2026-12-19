@@ -55,7 +55,8 @@ class RoomProviderRuntimeTests(unittest.TestCase):
     def test_agy_attachment_mcp_does_not_add_project_tools_in_chat(self):
         for provider, mode, expected in [('agy', 'chat', {'attachments'}),
                                           ('agy', 'read', {'mobile', 'attachments'}),
-                                          ('claude', 'chat', set())]:
+                                          ('claude', 'chat', {'attachments'}),
+                                          ('claude', 'read', {'mobile', 'attachments'})]:
             with tempfile.TemporaryDirectory() as root, patch.object(runtime, 'write_json') as write, \
                     patch.object(Path, 'mkdir'), patch.object(Path, 'write_text'):
                 runtime.configure(provider, {'mode': mode}, {'HOME': root})
@@ -65,7 +66,7 @@ class RoomProviderRuntimeTests(unittest.TestCase):
                     permissions = configs[str(Path(root) / '.gemini/antigravity-cli/settings.json')]['permissions']
                     self.assertIn('read_file(*)', permissions['deny'])
                     self.assertIn('read_url(*)', permissions['deny'])
-                    self.assertEqual(permissions['allow'], ['mcp(attachments/read_attached_images)'] +
+                    self.assertEqual(permissions['allow'], ['mcp(attachments/read_attached_images)', 'mcp(attachments/list_attached_files)', 'mcp(attachments/read_attached_file)'] +
                                      (['mcp(mobile/*)'] if mode != 'chat' else []))
                     self.assertEqual(config['mcpServers']['attachments']['args'][-1], 'attachments')
                 else:

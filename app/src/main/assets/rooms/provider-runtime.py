@@ -246,8 +246,10 @@ def arguments(provider, binary, config):
                 'auto' if approval == 'auto-review' else 'dontAsk']
         # Pre-allowing the MCP wildcard skips Claude's classifier. Only manual/all
         # modes delegate approval entirely to Android; auto must pass the native gate.
-        if config.get('mode') != 'chat' and approval != 'auto-review':
-            args += ['--allowedTools', 'mcp__mobile__*']
+        if approval != 'auto-review':
+            args += ['--allowedTools', 'mcp__attachments__list_attached_files', 'mcp__attachments__read_attached_file']
+            if config.get('mode') != 'chat':
+                args += ['mcp__mobile__*']
         if config.get('sessionId'):
             args += ['--resume', config['sessionId']]
     else:
@@ -264,9 +266,9 @@ def arguments(provider, binary, config):
 def configure(provider, config, env):
     server = {'command': '/usr/bin/python3', 'args': ['/workspace/mobile-mcp.py', '/workspace/run.json']}
     mcp = {'mcpServers': {} if config.get('mode') == 'chat' else {'mobile': server}}
+    mcp['mcpServers']['attachments'] = {**server, 'args': [*server['args'], 'attachments']}
     write_json(Path('/workspace/mcp.json'), mcp)
     if provider == 'agy':
-        mcp['mcpServers']['attachments'] = {**server, 'args': [*server['args'], 'attachments']}
         # This HOME belongs only to this integration; never rewrite a user's
         # pre-existing Termux/desktop settings or credentials.
         home = Path(env['HOME'])
@@ -275,7 +277,7 @@ def configure(provider, config, env):
         settings.update({
             'toolPermission': 'request-review', 'artifactReviewPolicy': 'asks-for-review',
             'permissions': {'deny': ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)'],
-                            'allow': ['mcp(attachments/read_attached_images)'] +
+                            'allow': ['mcp(attachments/read_attached_images)', 'mcp(attachments/list_attached_files)', 'mcp(attachments/read_attached_file)'] +
                                      ([] if config.get('mode') == 'chat' else ['mcp(mobile/*)'])}})
         write_json(settings_path, settings)
         write_json(Path('/workspace/.agents/mcp_config.json'), mcp)

@@ -205,7 +205,7 @@ final class AgentGroup {
         String access = switch (mode) {
             case "read" -> "작업 폴더는 mobile_* 도구로 읽기·검색만 할 수 있습니다. 수정은 Codex에게 맡기세요.";
             case "write" -> "작업 폴더는 mobile_* 도구로 다룰 수 있습니다. 수정·명령은 앱의 승인 설정과 작업 차례를 따릅니다.";
-            default -> "파일이나 휴대폰 도구는 사용할 수 없습니다. 대화로만 답하세요.";
+            default -> "Project and phone tools are unavailable in chat mode. Explicit attachments from the latest user message may be inspected with the read-only attachment tools when provided.";
         };
         String header = "당신은 Mobile Codex 그룹 대화의 @" + id + " (" + name(session,id) + ")입니다. 다른 참가자: " + roster(session, id) + ".\n"
             + access + " 공유된 대화 기록을 읽고 답하세요. 같은 질문에 다른 참가자도 동시에 답할 수 있습니다. 다른 참가자 의견이 꼭 필요할 때만 독립된 @ID로 호출하세요. "

@@ -3555,6 +3555,14 @@ public final class Engine {
                     result -> connection.respond(id, result));
                 return;
             }
+            // Virtual paths resolve only originals explicitly attached to the latest user
+            // message in this exact conversation. No project mount or broader grant required.
+            if (Set.of("mobile_list", "mobile_read").contains(tool) && AttachedFileReader.virtual(args.optString("path"))) {
+                JSONArray files = AgentGroup.latestUserAttachments(requestSession.getJSONArray("messages"));
+                JSONObject result = attachments.roomFile(files, args.getString("path"), tool.equals("mobile_list"));
+                connection.respond(id, ToolCatalog.result(true, result.toString()));
+                return;
+            }
             String previousToolThread = toolRequestThread;
             toolRequestThread = requestThreadId;
             try { withWorkspace(requestWorkspaceKey, () -> {
@@ -3835,6 +3843,15 @@ public final class Engine {
                         String tool=p.getString("name");JSONObject arguments=p.optJSONObject("arguments");
                         if(arguments==null)arguments=obj();
                         roomTool(lease,tool,arguments,reply);
+                    }
+                    case "host.attachment" -> {
+                        JSONObject lease = requireRoomLease(p);
+                        String tool = p.getString("name");
+                        if (!Set.of("list_attached_files", "read_attached_file").contains(tool)) throw new IOException("Unsupported attachment tool");
+                        JSONObject args = p.getJSONObject("arguments");
+                        if (args.length() != 1 || !(args.opt("path") instanceof String)) throw new IOException("Invalid attachment arguments");
+                        reply.complete(attachments.roomFile(lease.getJSONArray("attachments"), args.getString("path"),
+                            tool.equals("list_attached_files")), null);
                     }
                     case "host.approve" -> { agentApprove(p, reply); return; }
                     case "host.disconnected" -> {
@@ -4290,7 +4307,7 @@ public final class Engine {
             JSONArray messages = active.getJSONArray("messages");
             String context = AgentGroup.codexContext(active, run.context, run.context.length(), Set.of()) + "\n\n다른 참가자가 Codex를 호출했습니다. 위 대화에 이어서 답하세요.";
             JSONArray initial=run.initialCodexInput;run.initialCodexInput=null;
-            JSONArray turnInput=initial!=null?initial:array(obj("type","text","text",context+handoffPrompt(run,AgentGroup.CODEX),"text_elements",new JSONArray()));
+            JSONArray turnInput=initial!=null?initial:array(obj("type","text","text",context+handoffPrompt(run,AgentGroup.CODEX)+attachments.roomFilePrompt(AgentGroup.latestUserAttachments(run.context), true),"text_elements",new JSONArray()));
             JSONObject params = obj("threadId", activeCodexThreadId(), "input",turnInput,
                 "cwd", projectDirectory().getAbsolutePath(), "approvalPolicy", approvalPolicy(), "approvalsReviewer", approvalsReviewer());
             if(initial!=null&&run.initialServiceTier!=null)params.put("serviceTierForTurn",run.initialServiceTier);
@@ -4354,14 +4371,16 @@ public final class Engine {
             }
             String projectKey = mode.equals("chat") ? "" : key;
             roomLeases.put(turn.runId, obj("runId", turn.runId, "roomId", run.local, "projectKey", projectKey, "mode", mode,
-                "approvalMode", member.optString("approvalMode", "ask")));
+                "approvalMode", member.optString("approvalMode", "ask"),
+                "attachments", AgentGroup.latestUserAttachments(run.context)));
             context.startForegroundService(new Intent(context, EngineService.class));
             if (run.invitedImages == null)
                 run.invitedImages = attachments.roomImages(AgentGroup.latestUserAttachments(run.context));
             agentRequest("agents.run", obj("runId", turn.runId, "sessionId", run.local, "memberId", id, "provider", member.optString("provider"),
                 "model", member.optString("model"), "effort", member.optString("effort"), "mode", mode, "projectKey", projectKey,
                 "approvalMode", member.optString("approvalMode", "ask"), "nativeSession", member.optString("nativeSession"),
-                "prompt", AgentGroup.agentPrompt(owner, member, run.context, chatIconsEnabled)+WidgetInstructions.forEnabled(providerSettings.widgets())+handoffPrompt(run,id)+providerSettings.replyLanguageInstruction(), "images", run.invitedImages), (result, error) -> {
+                "prompt", AgentGroup.agentPrompt(owner, member, run.context, chatIconsEnabled)+WidgetInstructions.forEnabled(providerSettings.widgets())+handoffPrompt(run,id)+providerSettings.replyLanguageInstruction()
+                    +attachments.roomFilePrompt(AgentGroup.latestUserAttachments(run.context), false), "images", run.invitedImages), (result, error) -> {
                     if (error != null) io.execute(() -> agentRunEvent(obj("runId", turn.runId, "kind", "error", "message", unwrap(error).getMessage())));
                 });
         } catch (Exception e) {
