@@ -2357,24 +2357,51 @@ test('marketplace timeout clears loading without blocking skills',async()=>{
  assert.doesNotMatch(panels[1].textContent,/Timed out/);
 });
 
-test('online catalogue is opt-in and cached local plugins remain available while it loads',async()=>{
- let finish, requests=[];
+test('online search uses bounded cursor pages, keeps local plugins and never fetches full catalogue',async()=>{
+ let finish, requests=[], lists=[];
  const {w}=setup({rpc:m=>{
    if(m.args.method==='plugin/list'){
+     lists.push(m.args.params);
+     return {marketplaces:[{name:'local',plugins:[{name:'Offline plugin',id:'offline'}]}]};
+   }
+   if(m.args.method==='plugin/search'){
      requests.push(m.args.params);
-     if(requests.length===1)return {marketplaces:[{name:'local',plugins:[{name:'Offline plugin',id:'offline'}]}]};
-     return new Promise(r=>{finish=r;});
+     if(requests.length===1)return new Promise(r=>{finish=r;});
+     return {data:[{marketplaceName:'remote',marketplacePath:null,plugin:{name:'Second page',id:'second'}}],nextCursor:'page2'};
    }
    return {data:[]};
  }});
  await tick();const d=w.document;d.getElementById('show-tools').click();await tick();d.getElementById('show-tools-panel').click();await tick();await tick();
- assert.deepEqual(requests[0].marketplaceKinds,['local']);
- const online=[...d.querySelectorAll('.tools-panel button')].find(b=>b.textContent==='Load online marketplace');
- online.click();await tick();
- assert.equal(requests[1].marketplaceKinds,undefined);
- assert.equal(requests[1].forceRefetch,true);
- assert.match(d.querySelector('.tools-panel').textContent,/Offline plugin/);
- finish({marketplaces:[{name:'remote',plugins:[{name:'Online plugin',id:'online'}]}]});
- await tick();await tick();
- assert.match(d.querySelector('.tools-panel').textContent,/Online plugin/);
+ const panel=d.querySelector('.tools-panel'), query=panel.querySelector('[aria-label="Search online marketplace"]');
+ const search=[...panel.querySelectorAll('button')].find(b=>b.textContent==='Search online');
+ search.click();await tick();assert.equal(requests.length,0);
+ query.value='github';search.click();await tick();
+ assert.equal(requests[0].searchTerm,'github');assert.equal(requests[0].limit,16);assert.equal(requests[0].cursor,undefined);
+ assert.match(panel.textContent,/Offline plugin/);
+ finish({data:[{marketplaceName:'remote',marketplacePath:null,plugin:{name:'Online plugin',id:'online',installed:true,enabled:false}}],nextCursor:'page2'});
+ await tick();await tick();assert.match(panel.textContent,/Online plugin/);
+ assert.match(panel.textContent,/Installed · manage activation/);
+ const next=[...panel.querySelectorAll('button')].find(b=>b.textContent==='Next page');
+ assert.equal(next.hidden,false);next.click();await tick();await tick();
+ assert.equal(requests[1].cursor,'page2');assert.equal(requests[1].limit,16);
+ assert.match(panel.textContent,/Second page/);assert.doesNotMatch(panel.textContent,/Online plugin/);
+ assert.equal(next.hidden,true); // repeated cursor ends pagination
+ d.getElementById('refresh-tools').click();await tick();await tick();
+ assert.equal(lists.length,2);assert.ok(lists.every(p=>p.marketplaceKinds[0]==='local'));
+});
+test('failed or stale online search cannot replace local lists or a new dialog',async()=>{
+ let finish, requests=0;
+ const {w}=setup({rpc:m=>{
+   if(m.args.method==='plugin/list')return {marketplaces:[{name:'local',plugins:[{name:'Local plugin',id:'local'}]}]};
+   if(m.args.method==='plugin/search'){
+     if(++requests===1)return new Promise(r=>{finish=r;});
+     throw new Error('Remote unavailable');
+   }
+   return {data:[]};
+ }});
+ await tick();const d=w.document;d.getElementById('show-tools').click();await tick();d.getElementById('show-tools-panel').click();await tick();await tick();
+ const enter=()=>{const p=d.querySelector('.tools-panel');p.querySelector('[aria-label="Search online marketplace"]').value='github';[...p.querySelectorAll('button')].find(b=>b.textContent==='Search online').click();};
+ enter();await tick();d.getElementById('refresh-tools').click();await tick();await tick();enter();await tick();await tick();
+ finish({data:[{marketplaceName:'remote',plugin:{name:'Stale response',id:'stale'}}]});await tick();await tick();
+ const panel=d.querySelector('.tools-panel');assert.match(panel.textContent,/Remote unavailable/);assert.match(panel.textContent,/Local plugin/);assert.doesNotMatch(panel.textContent,/Stale response/);
 });

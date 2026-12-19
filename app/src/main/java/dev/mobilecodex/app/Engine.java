@@ -76,7 +76,7 @@ public final class Engine {
     private Process process;
     // Only this exact process may be released by a widget-only refresh.
     private Process widgetProcess;
-    private static final Set<String> TOOL_READS = Set.of("plugin/list", "plugin/read", "skills/list", "mcpServerStatus/list");
+    private static final Set<String> TOOL_READS = Set.of("plugin/list", "plugin/search", "plugin/read", "skills/list", "mcpServerStatus/list");
     private int toolReads;
     private Process catalogProcess;
     // Keep ownership transitions on io. A tools-only process never needs a
@@ -95,12 +95,12 @@ public final class Engine {
             try {
                 if (owner != rpc) throw new IOException("Codex connection changed. Refresh to retry.");
                 if (failure != null) { reply.complete(null, unwrap(failure)); return; }
-                if (method.equals("plugin/list")) result = PluginCatalog.compact(result);
+                if (method.equals("plugin/list") || method.equals("plugin/search")) result = PluginCatalog.compact(result);
                 reply.complete(result, null);
             } catch (Exception error) { reply.complete(null, error); }
             finally {
-                if (BuildConfig.CUSTOM_BUILD && method.equals("plugin/list")) {
-                    android.util.Log.i("MobileCodexTools", "plugin/list elapsedMs="
+                if (BuildConfig.CUSTOM_BUILD && (method.equals("plugin/list") || method.equals("plugin/search"))) {
+                    android.util.Log.i("MobileCodexTools", method + " elapsedMs="
                         + (SystemClock.elapsedRealtime() - startedAt) + " completed=" + (failure == null)
                         + " " + owner.frameProgress());
                 }
@@ -1341,7 +1341,7 @@ public final class Engine {
                             return;
                         }
                         JSONObject result = call(method, rpcParams);
-                        if (method.equals("plugin/list")) result = PluginCatalog.compact(result);
+                        if (method.equals("plugin/list") || method.equals("plugin/search")) result = PluginCatalog.compact(result);
                         // Usage reads and reset-credit redemption may rotate an
                         // expired access/refresh token inside app-server.auth.
                         // Keep the profile copy in sync before the next
@@ -1724,9 +1724,9 @@ public final class Engine {
             }, "codex-stderr"); errors.setDaemon(true); errors.start();
             final RpcClient[] launchedConnection = new RpcClient[1];
             rpc = new RpcClient(process.getInputStream(), process.getOutputStream(), new RpcClient.Listener() {
-                @Override public void catalogRead(int bytes, long millis) {
+                @Override public void catalogRead(String method, int bytes, long millis) {
                     if (BuildConfig.CUSTOM_BUILD) android.util.Log.i("MobileCodexTools",
-                        "plugin/list wireBytes=" + bytes + " readAndParseMs=" + millis);
+                        method + " wireBytes=" + bytes + " readAndParseMs=" + millis);
                 }
                 @Override public void notification(String method, JSONObject params) { io.execute(() -> { if (process == launched && rpc == launchedConnection[0]) onNotification(method, params); }); }
                 @Override public void request(Object id, String method, JSONObject params) { io.execute(() -> { if (process == launched && rpc == launchedConnection[0]) onRequest(launchedConnection[0], id, method, params); }); }

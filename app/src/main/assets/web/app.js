@@ -2805,7 +2805,7 @@
     }
     return {data:all,nextCursor:cursor};
   }
-  async function loadTools(force = false, online = force) {
+  async function loadTools(force = false) {
     show('tools-dialog'); const target = $('tools-list');
     const scope = currentToolsScope(), generation = ++toolsGeneration;
     if (toolsScope !== scope) { toolCache.fill(null); toolsScope = scope; }
@@ -2813,7 +2813,7 @@
     const results = [null, null, null];
     const current = () => generation === toolsGeneration && scope === currentToolsScope();
     const loaders = [
-      () => rpc('plugin/list', {cwds, ...(online ? (force ? {forceRefetch:true} : {}) : {marketplaceKinds:['local']})}),
+      () => rpc('plugin/list', {cwds, marketplaceKinds:['local']}),
       () => rpc('skills/list', {cwds, ...(force ? {forceReload:true} : {})}),
       () => listMcpServers(current)
     ];
@@ -2831,17 +2831,93 @@
     };
     const actions = (c, ...buttons) => { let row = c.querySelector('.tool-card-actions'); if (!row) { row = node('div', null, 'tool-card-actions'); c.append(row); } row.append(...buttons); return row; };
     const group = (title, parent) => { const g = node('div', null, 'tools-group'); g.append(node('h4', title, 'tools-group-title')); parent.append(g); return g; };
+    function pluginCard(plugin, market, parent, panel, discovery) {
+      const c = card(plugin.interface?.displayName || plugin.name, plugin.interface?.shortDescription || plugin.id, parent);
+      if (discovery) c.querySelector('.tool-card-main').append(node('small', market.name, 'tool-card-path'));
+      if (plugin.installed && !discovery) c.classList.add(plugin.enabled ? 'is-enabled' : 'is-disabled');
+      const params = {pluginName: plugin.name, ...(market.path ? {marketplacePath: market.path} : {remoteMarketplaceName: market.name})};
+      actions(c, button(t('상세'), async () => { if (!current()) return; const detail = await rpc('plugin/read', params); if (!current()) return; toolDetails(t('플러그인: ') + plugin.name, detail.plugin); }));
+      if (plugin.installed && discovery) {
+        c.append(node('p', 'Installed · manage activation in the local list', 'muted'));
+      } else if (plugin.installed) {
+        actions(c, button(plugin.enabled ? t('비활성화') : t('활성화'), async () => { await rpc('config/value/write', {keyPath: 'plugins.' + JSON.stringify(plugin.id) + '.enabled', value: !plugin.enabled, mergeStrategy: 'replace'}); await loadTools(); }),
+          button(t('제거'), async () => { if (!confirm(plugin.name + t(' 플러그인을 제거할까요?'))) return; await rpc('plugin/uninstall', {pluginId: plugin.id}); await loadTools(); }, 'secondary-button subtle-danger'));
+      } else actions(c, button(t('설치'), async () => {
+        if (!current()) return;
+        const detail = await rpc('plugin/read', params);
+        if (!current()) return;
+        const summary = detail.plugin;
+        if (!confirm(plugin.name + t(' 설치\n\n') + (summary.description || '') + t('\n\n스킬 ') + (summary.skills?.length || 0) + t('개 · MCP ') + (summary.mcpServers?.length || 0) + t('개 · 훅 ') + (summary.hooks?.length || 0) + t('개'))) return;
+        const result = await rpc('plugin/install', params);
+        if (!current()) return;
+        for (const app of result.appsNeedingAuth || []) if (app.installUrl) { const c = card(app.name + t(' 계정 연결'), t('플러그인을 사용하려면 계정 연결이 필요합니다.'), panel); actions(c, button(t('연결'), () => call('ui.externalBrowser', {url: app.installUrl}))); }
+        toast(t('플러그인을 설치했습니다.')); if (!result.appsNeedingAuth?.length) await loadTools();
+      }, 'primary-button'));
+    }
+    // Search is separate from local listing: the server rejects an empty term.
+    // Keep this DOM node across local panel renders, preserving input and page.
+    const onlineSection = node('section', null, 'tools-group');
+    onlineSection.append(node('h4', 'Online marketplace', 'tools-group-title'));
+    const onlineQuery = node('input', null, 'tools-search');
+    onlineQuery.type = 'search';
+    onlineQuery.placeholder = 'Search online (e.g. GitHub)';
+    onlineQuery.setAttribute('aria-label', 'Search online marketplace');
+    onlineQuery.maxLength = 200;
+    const onlineResults = node('div');
+    const onlineStatus = node('p', 'Search by plugin name or keyword.', 'muted');
+    onlineStatus.setAttribute('role', 'status');
+    let onlineBusy = false, onlineTerm = '', onlineNext = null, onlinePage = 0;
+    const visitedCursors = new Set();
+    const onlineSubmit = button('Search online', () => searchOnline(false));
+    const onlineMore = button('Next page', () => searchOnline(true));
+    onlineMore.hidden = true;
+    onlineSection.append(onlineQuery, onlineSubmit, onlineStatus, onlineResults, onlineMore);
+    async function searchOnline(next) {
+      if (!current() || onlineBusy) return;
+      const term = onlineQuery.value.trim();
+      if (!term) { onlineStatus.textContent = 'Enter a plugin name or keyword.'; return; }
+      if (next && (term !== onlineTerm || !onlineNext)) return;
+      const cursor = next ? onlineNext : null;
+      if (!next) { visitedCursors.clear(); onlineTerm = term; onlinePage = 0; onlineNext = null; onlineResults.replaceChildren(); }
+      onlineBusy = true; onlineQuery.disabled = true; onlineSubmit.disabled = true; onlineMore.disabled = true;
+      onlineStatus.textContent = 'Searching online marketplace…';
+      onlineSection.setAttribute('aria-busy', 'true');
+      try {
+        const response = await rpc('plugin/search', {searchTerm:term, cwds, limit:16, ...(cursor ? {cursor} : {})});
+        if (!current()) return;
+        if (!Array.isArray(response?.data)) throw new Error('Invalid plugin search response.');
+        const rows = response.data.filter(row => row?.plugin?.name && row.marketplaceName);
+        onlineResults.replaceChildren();
+        const seen = new Set();
+        for (const row of rows) {
+          const key = JSON.stringify([row.marketplacePath || row.marketplaceName, row.plugin.id || row.plugin.name]);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          pluginCard(row.plugin, {name:row.marketplaceName, path:row.marketplacePath}, onlineResults, onlineSection, true);
+        }
+        if (cursor) visitedCursors.add(cursor);
+        onlineNext = typeof response.nextCursor === 'string' && response.nextCursor && !visitedCursors.has(response.nextCursor) ? response.nextCursor : null;
+        onlinePage++;
+        onlineStatus.textContent = seen.size ? 'Page ' + onlinePage + ' · ' + seen.size + ' results' :
+          (onlineNext ? 'No matching results on this page. Try the next page.' : 'No matching online plugins.');
+      } catch (error) {
+        if (current()) onlineStatus.textContent = 'Online search failed: ' + errorText(error);
+      } finally {
+        if (current()) {
+          onlineBusy = false; onlineQuery.disabled = false; onlineSubmit.disabled = false; onlineMore.disabled = false;
+          onlineMore.hidden = !onlineNext; onlineSection.setAttribute('aria-busy', 'false');
+        }
+      }
+    }
+    onlineQuery.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); searchOnline(false); } });
+    onlineQuery.addEventListener('input', () => { onlineMore.hidden = onlineQuery.value.trim() !== onlineTerm || !onlineNext; });
     function renderPanel(i) {
       const panel = panels[i], result = results[i];
       counts[i] = 0;
       panel.replaceChildren();
-      if (i === 0) {
-        const onlineButton = button('Load online marketplace', () => loadTools(true, true));
-        onlineButton.disabled = !result;
-        panel.append(onlineButton);
-      }
+      if (i === 0) panel.append(onlineSection);
       if (!result) {
-        panel.append(node('p', i === 0 && online ? 'Fetching online marketplace… Cached plugins remain available.' : t('불러오는 중…'), 'muted'));
+        panel.append(node('p', t('불러오는 중…'), 'muted'));
         if (!toolCache[i]) return;
       }
       if (result?.status === 'fulfilled') toolCache[i] = result.value;
@@ -2858,21 +2934,7 @@
                 .some(value => String(value || '').toLowerCase().includes(query))) continue;
             if (++matches > pluginLimit) continue;
             parent ||= group(market.interface?.displayName || market.name, panel);
-            const c = card(plugin.interface?.displayName || plugin.name, plugin.interface?.shortDescription || plugin.id, parent);
-            if (plugin.installed) c.classList.add(plugin.enabled ? 'is-enabled' : 'is-disabled');
-            const params = {pluginName: plugin.name, ...(market.path ? {marketplacePath: market.path} : {remoteMarketplaceName: market.name})};
-            actions(c, button(t('상세'), async () => { const detail = await rpc('plugin/read', params); toolDetails(t('플러그인: ') + plugin.name, detail.plugin); }));
-            if (plugin.installed) {
-              actions(c, button(plugin.enabled ? t('비활성화') : t('활성화'), async () => { await rpc('config/value/write', {keyPath: 'plugins.' + JSON.stringify(plugin.id) + '.enabled', value: !plugin.enabled, mergeStrategy: 'replace'}); await loadTools(); }),
-                button(t('제거'), async () => { if (!confirm(plugin.name + t(' 플러그인을 제거할까요?'))) return; await rpc('plugin/uninstall', {pluginId: plugin.id}); await loadTools(); }, 'secondary-button subtle-danger'));
-            } else actions(c, button(t('설치'), async () => {
-              const detail = await rpc('plugin/read', params);
-              const summary = detail.plugin;
-              if (!confirm(plugin.name + t(' 설치\n\n') + (summary.description || '') + t('\n\n스킬 ') + (summary.skills?.length || 0) + t('개 · MCP ') + (summary.mcpServers?.length || 0) + t('개 · 훅 ') + (summary.hooks?.length || 0) + t('개'))) return;
-              const result = await rpc('plugin/install', params);
-              for (const app of result.appsNeedingAuth || []) if (app.installUrl) { const c = card(app.name + t(' 계정 연결'), t('플러그인을 사용하려면 계정 연결이 필요합니다.'), panel); actions(c, button(t('연결'), () => call('ui.externalBrowser', {url: app.installUrl}))); }
-              toast(t('플러그인을 설치했습니다.')); if (!result.appsNeedingAuth?.length) await loadTools();
-            }, 'primary-button'));
+            pluginCard(plugin, market, parent, panel, false);
           }
         }
         if (matches > pluginLimit) panel.append(button('Show more (' + (matches - pluginLimit) + ')', () => {
@@ -2881,7 +2943,7 @@
           applyTools();
         }));
         for (const e of data.marketplaceLoadErrors || []) card(t('마켓플레이스 오류'), errorText(e.message), panel).classList.add('tool-card-notice');
-        if (!data.marketplaces?.length) card(t('등록된 플러그인이 없습니다'), t('마켓플레이스를 추가하거나 계정 연결 상태를 확인하세요.'), panel).classList.add('tool-card-notice');
+        if (!data.marketplaces?.length) card('No local plugins registered', 'Use online search or add a local marketplace.', panel).classList.add('tool-card-notice');
       } else if (i === 1) {
         for (const entry of data.data || []) {
           for (const skill of entry.skills || []) {
@@ -2916,8 +2978,8 @@
       const query = search.value.trim().toLowerCase(); toolsQuery = search.value;
       tabButtons.forEach((b, i) => { const selected = i === toolsTab; b.setAttribute('aria-selected', String(selected)); b.tabIndex = selected ? 0 : -1; panels[i].hidden = !selected; });
       const panel = panels[toolsTab]; let visible = 0;
-      for (const c of panel.querySelectorAll('.tool-card:not(.tool-card-notice)')) { const match = toolsTab === 0 || !query || c.textContent.toLowerCase().includes(query); c.hidden = !match; if (match) visible++; }
-      for (const g of panel.querySelectorAll('.tools-group')) g.hidden = !!query && !g.querySelector('.tool-card:not([hidden])');
+      for (const c of panel.querySelectorAll('.tool-card:not(.tool-card-notice)')) { const match = toolsTab === 0 || !query || c.textContent.toLowerCase().includes(query); c.hidden = !match; if (match && !onlineSection.contains(c)) visible++; }
+      for (const g of panel.querySelectorAll('.tools-group')) if (g !== onlineSection) g.hidden = !!query && !g.querySelector('.tool-card:not([hidden])');
       empty.hidden = !query || visible > 0 || results[toolsTab]?.status !== 'fulfilled';
     }
     search.addEventListener('input', () => { if (!current()) return; pluginLimit = 50; renderPanel(0); applyTools(); });
@@ -2933,7 +2995,7 @@
       let timer;
       try {
         const deadline = new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error('Timed out. Refresh to retry.')), i === 0 && online ? 195000 : 75000);
+          timer = setTimeout(() => reject(new Error('Timed out. Refresh to retry.')), 75000);
         });
         const value = await Promise.race([loader(), deadline]);
         results[i] = {status:'fulfilled', value};

@@ -15,11 +15,14 @@ public final class RpcClient implements AutoCloseable {
         void notification(String method, JSONObject params);
         void request(Object id, String method, JSONObject params);
         void disconnected(Throwable error);
-        default void catalogRead(int bytes, long millis) {}
+        default void catalogRead(String method, int bytes, long millis) {}
     }
     // Only a requested marketplace catalogue may exceed the ordinary frame budget.
     static final int FRAME_LIMIT = 8 * 1024 * 1024;
     static final int MARKETPLACE_LIMIT = 256 * 1024 * 1024;
+    private static boolean catalogMethod(String method) {
+        return method.equals("plugin/list") || method.equals("plugin/search");
+    }
     private record Pending(String method, CompletableFuture<JSONObject> result) {}
     private record Frame(String text, int bytes, long started) {}
     private static final class FrameLimit extends IOException {
@@ -132,16 +135,16 @@ public final class RpcClient implements AutoCloseable {
                         String key = String.valueOf(message.opt("id"));
                         Pending target = pending.get(key);
                         if (target == null) { diagnostics.unmatched(); continue; }
-                        if (!target.method().equals("plugin/list")) {
+                        if (!catalogMethod(target.method())) {
                             if (pending.remove(key, target)) target.result().completeExceptionally(new FrameLimit(FRAME_LIMIT));
                             continue;
                         }
                     }
                     Pending request = pending.get(String.valueOf(message.opt("id")));
-                    if (request != null && request.method().equals("plugin/list") && !message.has("method")) {
+                    if (request != null && catalogMethod(request.method()) && !message.has("method")) {
                         long millis = (System.nanoTime() - frame.started()) / 1_000_000;
                         diagnostics.catalog(frame.bytes(), millis);
-                        listener.catalogRead(frame.bytes(), millis);
+                        listener.catalogRead(request.method(), frame.bytes(), millis);
                     }
                     accept(message);
                 }
@@ -197,7 +200,7 @@ public final class RpcClient implements AutoCloseable {
         while ((n = line.read(chunk)) != -1) {
             if (prefix.size() == 0) {
                 started = System.nanoTime();
-                catalog = pending.values().stream().anyMatch(p -> p.method().equals("plugin/list"));
+                catalog = pending.values().stream().anyMatch(p -> catalogMethod(p.method()));
             }
             if (line.size > FRAME_LIMIT) {
                 if (!catalog) throw new FrameLimit(FRAME_LIMIT);

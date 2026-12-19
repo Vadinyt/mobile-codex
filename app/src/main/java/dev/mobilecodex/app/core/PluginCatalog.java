@@ -8,6 +8,12 @@ public final class PluginCatalog {
     private PluginCatalog() {}
     public static JSONObject compact(JSONObject result) throws org.json.JSONException {
         JSONArray markets = result.optJSONArray("marketplaces");
+        JSONArray search = result.optJSONArray("data");
+        if (search != null) for (int i = 0; i < search.length(); i++) {
+            JSONObject row = search.optJSONObject(i);
+            JSONObject plugin = row == null ? null : row.optJSONObject("plugin");
+            if (plugin != null) trimInterface(plugin);
+        }
         if (markets == null) return result;
         for (int i = 0; i < markets.length(); i++) {
             JSONObject market = markets.optJSONObject(i);

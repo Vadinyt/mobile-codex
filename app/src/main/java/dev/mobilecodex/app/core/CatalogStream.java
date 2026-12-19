@@ -53,6 +53,8 @@ final class CatalogStream {
                 };
                 case "result" -> switch (key) {
                     case "marketplaces", "marketplaceLoadErrors" -> key;
+                    case "data" -> token == JsonToken.START_ARRAY ? "searchData" : "";
+                    case "nextCursor" -> token.isScalarValue() ? "scalar" : "";
                     default -> "";
                 };
                 case "marketplaces" -> switch (key) {
@@ -60,7 +62,12 @@ final class CatalogStream {
                     case "name", "path" -> "scalar";
                     default -> "";
                 };
-                case "plugins" -> key.equals("interface") ? key : SUMMARY.contains(key) ? "scalar" : "";
+                case "searchData" -> switch (key) {
+                    case "plugin" -> token == JsonToken.START_OBJECT ? "plugin" : "";
+                    case "marketplaceName", "marketplacePath" -> token.isScalarValue() ? "scalar" : "";
+                    default -> "";
+                };
+                case "plugins", "plugin" -> key.equals("interface") ? key : SUMMARY.contains(key) ? "scalar" : "";
                 case "interface" -> key.equals("displayName") || key.equals("shortDescription") ? "scalar" : "";
                 case "error", "marketplaceLoadErrors" -> key.equals("message") || key.equals("code") ? "scalar" : "";
                 default -> "";
@@ -70,11 +77,15 @@ final class CatalogStream {
             w.writeFieldName(key);
             if (token == JsonToken.VALUE_NULL) w.writeNull();
             else if (kind.equals("scalar") && token.isScalarValue()) w.copyCurrentEvent(p);
-            else if (kind.equals("plugins") || kind.equals("marketplaces") || kind.equals("marketplaceLoadErrors")) {
+            else if (kind.equals("plugins") || kind.equals("marketplaces") || kind.equals("marketplaceLoadErrors") || kind.equals("searchData")) {
                 if (token != JsonToken.START_ARRAY) throw new IOException();
                 w.writeStartArray();
                 while (p.nextToken() != JsonToken.END_ARRAY) {
-                    if (p.currentToken() != JsonToken.START_OBJECT) throw new IOException();
+                    if (p.currentToken() == null) throw new IOException();
+                    if (p.currentToken() != JsonToken.START_OBJECT) {
+                        if (kind.equals("searchData")) { p.skipChildren(); continue; }
+                        throw new IOException();
+                    }
                     object(p, w, kind);
                 }
                 w.writeEndArray();

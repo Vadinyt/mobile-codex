@@ -166,4 +166,30 @@ public class RpcClientTest {
         assertEquals("Example", row.getJSONObject("interface").getString("displayName"));
         assertFalse(row.getJSONObject("interface").has("icon"));
     }
+    @Test public void oversizedSearchPagePreservesCursorAndIdentity() throws Exception {
+        String before = "{\"result\":{\"data\":[{\"marketplaceName\":\"remote\",\"marketplacePath\":null,\"plugin\":{\"id\":\"p@remote\",\"name\":\"p\",\"installed\":true,\"interface\":{\"logo\":\"";
+        String after = "\",\"displayName\":\"Plugin\"},\"availability\":\"AVAILABLE\"}}],\"nextCursor\":\"token\"},\"id\":1}\n"
+            + obj("id", 2, "result", obj("value", "next")).toString() + "\n";
+        InputStream frames = new SequenceInputStream(java.util.Collections.enumeration(java.util.List.of(
+            new ByteArrayInputStream(before.getBytes(StandardCharsets.UTF_8)), repeated(12 * 1024 * 1024),
+            new ByteArrayInputStream(after.getBytes(StandardCharsets.UTF_8)))));
+        try (RpcClient rpc = new RpcClient(frames, new ByteArrayOutputStream(), listener(new AtomicReference<>()))) {
+            var searching = rpc.request("plugin/search", obj());
+            var other = rpc.request("skills/list", obj());
+            rpc.start();
+            JSONObject page = searching.get(15, TimeUnit.SECONDS);
+            assertEquals("token", page.getString("nextCursor"));
+            JSONObject entry = page.getJSONArray("data").getJSONObject(0);
+            assertEquals("remote", entry.getString("marketplaceName"));
+            assertTrue(entry.isNull("marketplacePath"));
+            JSONObject plugin = entry.getJSONObject("plugin");
+            assertEquals("p@remote", plugin.getString("id"));
+            assertTrue(plugin.getBoolean("installed"));
+            assertEquals("AVAILABLE", plugin.getString("availability"));
+            assertEquals("Plugin", plugin.getJSONObject("interface").getString("displayName"));
+            assertFalse(plugin.getJSONObject("interface").has("logo"));
+            assertEquals("next", other.get(10, TimeUnit.SECONDS).getString("value"));
+        }
+    }
+
 }
