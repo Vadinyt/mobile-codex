@@ -1502,6 +1502,7 @@ public final class Engine {
                             finishConsultation(pendingConsultation, "cancelled", t("사용자가 Pro 문의를 취소했습니다."), null);
                         consultGrants.remove(threadId);
                         armedChatQueues.remove(threadId);
+                        stopCodexTerminal(threadId, turnId);
                         GroupRun run = group;
                         boolean deferred = false;
                         if (run != null && run.local.equals(threadId)) cancelGroup(run);
@@ -1596,6 +1597,9 @@ public final class Engine {
     }
     void reconcileService() { if (!io.isShutdown()) io.execute(this::stopServiceIfIdle); }
     private void clearRunningState() {
+        if (roomCommand != null && roomCommandRunId.startsWith("codex:")) {
+            roomCommandRunId = "cancelled:" + roomCommandRunId; roomCommand.destroy();
+        }
         clearLive("runtimeStopped");
         GroupRun run = group; if (run != null) cancelGroup(run);
         if (pendingConsultation != null) finishConsultation(pendingConsultation, "failed", t("Codex 연결이 종료되어 Pro 문의를 완료하지 못했습니다."), null);
@@ -2022,7 +2026,9 @@ public final class Engine {
             + (documents.directDirectory() != null) + ". The exact model requested for this thread is "
             + (model == null || model.isBlank() ? "not available from the runtime" : model)
             + ". When the user asks which model you are, report that exact requested model id."
-            + linuxInstructions(linux.status(), processRelease != null) + ChatIconInstructions.forEnabled(chatIconsEnabled) + WidgetInstructions.forEnabled(providerSettings.widgets()) + providerSettings.replyLanguageInstruction();
+            + linuxInstructions(linux.status(), processRelease != null)
+            + " If the normal shell fails to start with a bubblewrap or socket mount isolation error, use mobile_list/mobile_read for scoped reads. If available, mobile_terminal_exec is a separate Linux terminal fallback requiring explicit user approval for every command outside the sandbox. Never use it to bypass a denied approval. In older conversations that lack the tool, ask the user to start a new chat."
+            + ChatIconInstructions.forEnabled(chatIconsEnabled) + WidgetInstructions.forEnabled(providerSettings.widgets()) + providerSettings.replyLanguageInstruction();
     }
     static String linuxInstructions(JSONObject state, boolean officialLinuxRuntime) {
         if (!state.optBoolean("installed") || !state.optBoolean("enabled"))
@@ -2049,6 +2055,7 @@ public final class Engine {
         model = resolvedModel(model);
         String approval = policy == null ? approvalPolicy() : policy.approvalPolicy(approvalPolicy());
         JSONArray tools = policy == null ? ToolCatalog.all() : policy.dynamicTools();
+        if (policy == null) tools.put(ApprovedTerminal.tool());
         JSONObject params = obj("cwd", projectDirectory().getAbsolutePath(), "sandbox", permissionMode, "approvalPolicy", approval, "approvalsReviewer", approvalsReviewer(),
             "developerInstructions", workspaceInstructions(model), "dynamicTools", tools);
         if (!model.isEmpty()) params.put("model", model);
@@ -3368,6 +3375,7 @@ public final class Engine {
                 if (pendingConsultation != null && pendingConsultation.localThread.equals(eventThreadId))
                     finishConsultation(pendingConsultation, "cancelled", t("원래 Codex 작업이 종료되어 Pro 문의를 취소했습니다."), null);
                 consultGrants.remove(eventThreadId);
+                if (runningId != null) stopCodexTerminal(eventThreadId, runningId);
                 if (!eventThreadId.isBlank()) runningTurns.remove(eventThreadId);
                 if (target != null) target.put("approvalPending", false);
                 syncCurrentTurn();
@@ -3555,6 +3563,10 @@ public final class Engine {
                     result -> connection.respond(id, result));
                 return;
             }
+            if (ApprovedTerminal.NAME.equals(tool)) {
+                requestApprovedTerminal(connection, id, requestThreadId, requestSession, p.optString("turnId"), args);
+                return;
+            }
             // Virtual paths resolve only originals explicitly attached to the latest user
             // message in this exact conversation. No project mount or broader grant required.
             if (Set.of("mobile_list", "mobile_read").contains(tool) && AttachedFileReader.virtual(args.optString("path"))) {
@@ -3592,6 +3604,96 @@ public final class Engine {
         } catch (Exception e) {
             if (connection != null) try { connection.respond(id, ToolCatalog.result(false, unwrap(e).getMessage())); } catch (IOException ignored) {}
         }
+    }
+    private static String codexTerminalOwner(String local, String turn) { return "codex:" + local + ":" + turn; }
+    private void stopCodexTerminal(String local, String turn) {
+        if (roomCommand != null && roomCommandRunId.equals(codexTerminalOwner(local, turn))) {
+            roomCommandRunId = "cancelled:" + roomCommandRunId; roomCommand.destroy();
+        }
+    }
+    private boolean terminalTurnOwns(RpcClient connection, String local, String turn, JSONObject owner) {
+        return connection == rpc && connection != null && !connection.isClosed()
+            && owner == active && local.equals(threadId) && !turn.isBlank()
+            && turn.equals(runningTurns.get(local)) && owner.optString("workspaceKey").equals(documents.key())
+            && (group == null || !group.cancelled);
+    }
+    private void requestApprovedTerminal(RpcClient connection, Object id, String local, JSONObject owner, String turn, JSONObject args) throws Exception {
+        String command = ApprovedTerminal.validate(args, permissionMode, linux.status().optBoolean("enabled"),
+            terminalTurnOwns(connection, local, turn, owner), delegatedPolicy != null || owner.optBoolean("signedHostTask"),
+            terminal.busy() || (roomCommand != null && roomCommand.isAlive()) || pendingApproval != null || (group != null && !group.writer.isBlank()));
+        documents.requireWorkspaceAvailable();
+        if (documents.workspace().optBoolean("selected") && documents.directDirectory() == null)
+            throw new IOException("This document provider does not expose a direct terminal directory.");
+        File cwd = projectDirectory().getCanonicalFile();
+        Approval approval = new Approval("Approve Linux terminal outside sandbox", ApprovedTerminal.warning(cwd.getPath(), command));
+        pendingApproval = approval;
+        owner.put("approvalPending", true); persist(); publish();
+        ScheduledFuture<?> timeout = approvalTimer.schedule(() -> approval.decision.complete(false), 10, TimeUnit.MINUTES);
+        approval.decision.whenCompleteAsync((approved, error) -> {
+            timeout.cancel(false);
+            if (pendingApproval == approval) pendingApproval = null;
+            try {
+                owner.put("approvalPending", false); persist(); publish();
+                if (error != null || !Boolean.TRUE.equals(approved)) throw new IOException("User declined terminal execution.");
+                ApprovedTerminal.validate(args, permissionMode, linux.status().optBoolean("enabled"),
+                    terminalTurnOwns(connection, local, turn, owner), delegatedPolicy != null || owner.optBoolean("signedHostTask"),
+                    terminal.busy() || (roomCommand != null && roomCommand.isAlive()) || (group != null && !group.writer.isBlank()));
+                documents.requireWorkspaceAvailable();
+                if (!cwd.equals(projectDirectory().getCanonicalFile())) throw new IOException("Project changed; terminal execution cancelled.");
+                startApprovedTerminal(connection, id, local, turn, owner, cwd, command);
+            } catch (Exception failure) {
+                try { connection.respond(id, ToolCatalog.result(false, unwrap(failure).getMessage())); } catch (IOException ignored) {}
+                drainAgentConsents();
+            }
+        }, io);
+        Ui current = ui;
+        taskNotification("approval", t("승인 필요"), approval.title, local, approval.id);
+        if (current != null) current.approval(approval);
+        for (Ui observer : observers) if (observer != current) observer.approval(approval);
+        if (current == null && observers.isEmpty()) approval.decision.complete(false);
+    }
+    private void startApprovedTerminal(RpcClient connection, Object id, String local, String turn, JSONObject owner, File cwd, String command) throws Exception {
+        ProcessBuilder builder = linux.command(command, cwd, codexHome.root(), runtimeAliases());
+        File supervisor = new File(context.getFilesDir(), "approved-terminal-supervisor.py");
+        try (InputStream input = context.getAssets().open("rooms/command-supervisor.py")) {
+            Files.copy(input, supervisor.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+        List<String> argv = new ArrayList<>(List.of(builder.environment().get("MC_PYTHON"), supervisor.getAbsolutePath(), "--argv"));
+        argv.addAll(builder.command()); builder.command(argv).redirectErrorStream(true);
+        Process child = builder.start();
+        roomCommand = child; roomCommandRunId = codexTerminalOwner(local, turn);
+        try { child.getOutputStream().close(); }
+        catch (IOException error) { child.destroy(); throw error; }
+        Thread worker = new Thread(() -> {
+            JSONObject result;
+            try (InputStream input = child.getInputStream()) {
+                ByteArrayOutputStream output = new ByteArrayOutputStream();
+                byte[] buffer = new byte[8192]; int n;
+                while ((n = input.read(buffer)) != -1) {
+                    if (output.size() + n > 1024 * 1024) { child.destroy(); throw new IOException("Terminal output exceeded 1 MiB."); }
+                    output.write(buffer, 0, n);
+                }
+                int code = child.waitFor();
+                result = ToolCatalog.result(code == 0, obj("exitCode", code, "cwd", "/workspace",
+                    "output", new String(output.toByteArray(), StandardCharsets.UTF_8)).toString());
+            } catch (Exception error) {
+                child.destroy();
+                try { child.waitFor(5, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                result = ToolCatalog.result(false, "Terminal execution failed: " + error.getMessage());
+            }
+            final JSONObject response = result;
+            if (!io.isShutdown()) io.execute(() -> {
+                boolean currentCommand = roomCommand == child && roomCommandRunId.equals(codexTerminalOwner(local, turn));
+                if (roomCommand == child && !child.isAlive()) { roomCommand = null; roomCommandRunId = ""; }
+                try {
+                    if (currentCommand && terminalTurnOwns(connection, local, turn, owner)) connection.respond(id, response);
+                    else if (connection == rpc && !connection.isClosed()) connection.respond(id, ToolCatalog.result(false, "Turn ended; terminal result discarded."));
+                } catch (IOException ignored) {}
+                drainAgentConsents(); publish(); stopServiceIfIdle();
+            });
+        }, "approved-linux-terminal");
+        worker.setDaemon(true); worker.start();
+        approvalTimer.schedule(() -> { if (child.isAlive()) child.destroy(); }, 610, TimeUnit.SECONDS);
     }
     private void mutate(String operation, JSONObject args, boolean interactive, Reply reply) throws Exception {
         if (!ToolCatalog.WRITE.contains(operation)) throw new IOException(t("지원하지 않는 파일 작업입니다."));
@@ -3662,6 +3764,7 @@ public final class Engine {
 
     private boolean stopActiveCodexTurn(Reply reply) throws Exception {
         String remote = activeCodexThreadId(), turn = turnId;
+        stopCodexTerminal(threadId, turn);
         JSONObject request = obj("threadId", remote, "turnId", turn);
         if (processRelease == null || liveKey.isBlank() || !remote.equals(liveRemote) || !turn.equals(liveTaskTurn)) {
             call("turn/interrupt", request);
@@ -4459,6 +4562,7 @@ public final class Engine {
         run.cancelled = true; run.pendingHandoff=null; run.queue.clear(); run.queueCallers.clear(); armedChatQueues.remove(run.local);
         if (interruptCodex && run.codexRunning) {
             String running = runningTurns.getOrDefault(run.local, "");
+            stopCodexTerminal(run.local, running);
             JSONObject owner = session(run.local);
             if (!running.isBlank() && owner != null) try { call("turn/interrupt", obj("threadId", owner.optString("codexThreadId"), "turnId", running)); }
             catch (Exception e) { error("chat.send", obj("threadId", run.local, "message", unwrap(e).getMessage()), e); }
