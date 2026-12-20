@@ -371,3 +371,29 @@ test('Claude chat attachment tools relay only scoped read requests, never projec
  assert.equal((await httpCall(port,token,{action:'call',name:'mobile_read',arguments:{path:'private'}})).code,403);
  controller.abort();await rejected;
 });
+
+test('Claude discovers scoped project tools before first turn without authorizing calls',{timeout:10000},async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'provider-discovery-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const tools=[{name:'mobile_list',description:'List project files',inputSchema:{type:'object',properties:{}}}];
+ const calls=[];
+ const provider=new CliProvider('claude',{root,host:async(method,args)=>{calls.push({method,args});return {entries:[]};},emit:()=>{}});
+ t.after(()=>provider.close());
+ let startupList,startupCall;
+ provider.launch=async(action,config)=>{
+   startupList=await httpCall(config.mcp.port,config.mcp.token,{action:'list'});
+   startupCall=await httpCall(config.mcp.port,config.mcp.token,{action:'call',name:'mobile_list',arguments:{path:''}});
+   return spawn(process.execPath,['-e','process.stdin.resume()'],{stdio:['pipe','pipe','pipe']});
+ };
+ const controller=new AbortController();
+ const pending=provider.run({room:{id:'r',runId:'t',mode:'read',projectKey:'p',tools},member:{id:'claude',session:{id:''}},prompt:'read',signal:controller.signal,event:()=>{}});
+ const outcome=pending.catch(e=>e);
+ try {
+   while(!provider.sessions.get('r-claude')?.turn)await new Promise(r=>setTimeout(r,5));
+   assert.equal(startupList.code,200);assert.deepEqual(startupList.body,{tools});
+   assert.equal(startupCall.code,403);assert.equal(calls.length,0);
+   const s=provider.sessions.get('r-claude');
+   const call=await httpCall(s.server.address().port,s.token,{action:'call',name:'mobile_list',arguments:{path:''}});
+   assert.equal(call.code,200);assert.equal(calls[0].args.runId,'t');
+   assert.equal((await httpCall(s.server.address().port,s.token,{action:'call',name:'mobile_exec',arguments:{command:'pwd'}})).code,403);
+ } finally {controller.abort();await outcome;}
+});

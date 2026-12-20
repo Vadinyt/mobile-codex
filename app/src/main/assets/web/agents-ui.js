@@ -12,6 +12,31 @@
   const PROVIDER_STATE = {ready:'연결됨', missing:'CLI 설치 필요', login_required:'로그인 필요', unverified:'상태 확인 불가', unavailable:'실행 확인 필요', unsupported:'업데이트 필요', unchecked:'확인 전', installing:'설치 중…', login:'로그인 진행 중…'};
   window.MobileCodexAgents = { init({call, getState, toast, show, close, closeAddMenu, closeFilePanel, openAccounts, openLinuxSettings, usageGauge, usageTime, getCharacters, characterIcon, agentAvatar}) {
     const t = window.MobileCodexLocale?.t || (text => text);
+    const korean = () => window.MobileCodexLocale?.language?.() === 'ko';
+    function providerReason(reason) {
+      if (!reason || korean()) return reason;
+      const known = {
+        'CLI 설치를 눌러 앱 내부 Linux에 설치해 주세요.':'Install the CLI in the in-app Linux environment.',
+        'CLI 실행 실패. Linux 라이브러리와 설치 상태를 확인해 주세요.':'CLI execution failed. Check Linux libraries and installation.',
+        '세션 스트리밍을 지원하는 CLI로 업데이트해 주세요.':'Update the CLI to a version that supports session streaming.',
+        '로그인을 눌러 CLI 계정 연결을 완료해 주세요.':'Sign in to connect your CLI account.',
+        '계정 상태를 확인하지 못했습니다. 로그인이 끊긴 것은 아닐 수 있으니 잠시 뒤 상태 확인을 다시 눌러 주세요.':'Could not verify account status. You may still be signed in; check again shortly.',
+        '준비 상태 확인 시간이 초과됐습니다.':'CLI status check timed out.'
+      };
+      if (known[reason]) return known[reason];
+      const check = /^CLI 확인에 실패했습니다 \(([-\d]+)\)\. Linux 도구를 설치·활성화해 주세요\.$/.exec(reason);
+      if (check) return 'CLI status check failed (exit '+check[1]+'). Install or enable Linux tools.';
+      const prefix = '상태를 다시 확인하지 못해 마지막 연결 상태를 표시합니다. ';
+      if (reason.startsWith(prefix)) return 'Could not refresh; showing the previous connection status. '+providerReason(reason.slice(prefix.length));
+      return t(reason);
+    }
+    function permissionHelp(mode, selected) {
+      if (mode === 'chat' && selected) return korean() ? '첨부 파일만 읽을 수 있습니다. 작업 폴더에 접근하려면 프로젝트 읽기를 선택하세요.' : 'Chat only: attachments are available, but project files are not. Select Read project to share the folder.';
+      if (mode === 'read') return korean() ? '선택한 프로젝트의 파일 읽기와 검색은 별도 승인 없이 가능합니다.' : 'Read and search files in the selected project without individual approvals.';
+      if (mode === 'write') return korean() ? '파일 수정은 승인 설정을 따르며 터미널 명령은 항상 별도 확인이 필요합니다.' : 'File edits follow the approval policy. Terminal commands always require separate confirmation.';
+      return '';
+    }
+
     const $ = id => document.getElementById(id);
     const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
     const btn = (text, fn, cls = 'secondary-button') => { const e = el('button', text, cls); e.type = 'button'; e.onclick = () => Promise.resolve().then(fn).catch(error => toast(error.message)); return e; };
@@ -159,10 +184,14 @@
       character.onchange = () => setAgents([{id:agent.id, character:character.value}]);
       box.append(field(t('모델'),model));
       if(agent.alias)box.append(el('small','@'+agent.alias,'muted'));
-      if(agent.id!=='local')box.append(field(t('추론'),effort),field(t('권한'),mode),field(t('승인 방식'),approval));
+      if(agent.id!=='local') {
+        box.append(field(t('추론'),effort),field(t('권한'),mode),field(t('승인 방식'),approval));
+        const help=permissionHelp(agent.mode || 'chat',getState().workspace?.selected);
+        if(help)box.append(el('small',help,'muted'));
+      }
       else box.append(el('small',t('로컬 모델은 대화 전용입니다.'),'muted'));
       box.append(field(t('캐릭터'),character));
-      if (info.state && info.state !== 'ready') box.append(el('p', t(PROVIDER_STATE[info.state] || '확인 전') + (info.reason ? ' · ' + info.reason : ''), 'agent-warning'), btn(t('계정 연결'), openAccounts));
+      if (info.state && info.state !== 'ready') box.append(el('p', t(PROVIDER_STATE[info.state] || '확인 전') + (info.reason ? ' · ' + providerReason(info.reason) : ''), 'agent-warning'), btn(t('계정 연결'), openAccounts));
       box.append(remove);
       return box;
     }
@@ -222,8 +251,9 @@
         if (!ready && !inside && agent.id!=='local') row.append(btn(t('계정 연결'), () => { close('invite-dialog'); openAccounts(); }, 'secondary-button invite-connect'));
         if (pick) {
           const mode = select((agent.id==='local'?MODES.slice(0,1):MODES).map(m => ({id:m.id, label:t(m.label)})), pick.mode, agent.name + ' ' + t('권한'));
-          mode.onchange = () => { pick.mode = mode.value; };
+          mode.onchange = () => { pick.mode = mode.value; renderInvite(); };
           row.append(field(t('권한'), mode));
+          if(agent.id!=='local'){const help=permissionHelp(pick.mode,workspace?.selected);if(help)row.append(el('small',help,'muted'));}
           if (pick.mode !== 'chat' && !workspace?.selected) row.append(el('p', t('작업 폴더를 선택해야 파일 권한을 쓸 수 있습니다.'), 'agent-warning'));
         }
         return row;
@@ -269,7 +299,7 @@
     function renderAccounts() { for (const [id, ui] of accountCards) {
       const info = catalog.find(c => c.id === id) || {}, progress = setupState(id), name = accountName(id);
       ui.status.textContent = t(progress.running ? (progress.action === 'install' ? '설치 중…' : '로그인 진행 중…') : PROVIDER_STATE[info.state] || '확인 전');
-      ui.detail.textContent = info.reason || info.version || t('설치 및 로그인 상태를 확인해 주세요.');
+      ui.detail.textContent = providerReason(info.reason) || info.version || t('설치 및 로그인 상태를 확인해 주세요.');
       // The card already names the provider; the button says only what it does.
       ui.login.textContent = t(progress.running ? '진행 보기' : info.state === 'ready' ? '다시 로그인' : '로그인');
       ui.login.setAttribute('aria-label', name + ' ' + ui.login.textContent);

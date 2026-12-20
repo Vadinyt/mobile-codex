@@ -169,7 +169,8 @@ class CliProvider {
   async setupStop() {const child=this.setup;this.setup=null;await terminate(child);return {ok:true};}
   async run(input) {
     const {room,member,signal}=input, key=room.id+'-'+member.id;
-    const signatureFor=id=>JSON.stringify([room.mode,room.projectKey,member.model,member.effort,member.approvalMode||'ask',id]);
+    const catalog=room.mode==='chat'?[]:Array.isArray(room.tools)?room.tools:null;
+    const signatureFor=id=>JSON.stringify([room.mode,room.projectKey,member.model,member.effort,member.approvalMode||'ask',catalog,id]);
     const signature=signatureFor(member.session.id);
     let s=this.sessions.get(key);
     // Stop and immediate resend can arrive before the previous process exits.
@@ -181,7 +182,7 @@ class CliProvider {
     if(!s) {
       // Keep hot sessions without accumulating a CLI process for every room.
       if(this.sessions.size>=2){const idle=[...this.sessions.values()].find(value=>!value.turn);if(idle)await this.end(idle);}
-      s={key,signature,turn:null,nativeAutoReview:false,token:randomBytes(32).toString('hex'),server:null,child:null};
+      s={key,signature,catalog,turn:null,nativeAutoReview:false,token:randomBytes(32).toString('hex'),server:null,child:null};
       s.server=http.createServer((req,res)=>this.mcp(s,req,res));
       await new Promise((resolve,reject)=>{s.server.once('error',reject);s.server.listen(0,'127.0.0.1',resolve);});
       try{s.child=await this.launch('run',{sessionId:member.session.id,model:member.model,effort:member.effort,mode:room.mode,approvalMode:member.approvalMode||'ask',
@@ -254,11 +255,18 @@ class CliProvider {
           else throw new Error('Attachment not available for this turn.');
           res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(result));return;
         }
-        if(!turn||turn.signal.aborted)throw new Error('발언이 종료되었습니다.');
+        // Discovery is metadata only. The Android-owned catalog is available even before
+        // the CLI has consumed its first prompt. Calls still require a live per-turn lease.
+        if(p.action==='list'&&s.catalog!==null&&s.catalog!==undefined) {
+          res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({tools:s.catalog}));return;
+        }
+        if(!turn||turn.signal.aborted)throw new Error('The agent turn has ended.');
         const {room,member}=turn;
         if(p.action==='list')result=await this.host('tools',{roomId:room.id,runId:room.runId,mode:room.mode});
         else {
-          if(room.mode==='chat')throw new Error('대화 전용 방에서는 도구를 사용할 수 없습니다.');
+          if(p.action!=='call')throw new Error('Unsupported tool request.');
+          if(room.mode==='chat')throw new Error('Project tools are unavailable in chat-only mode.');
+          if(s.catalog&&!s.catalog.some(tool=>tool.name===p.name))throw new Error('Tool is not available in this room.');
           const read=['mobile_read','mobile_list','mobile_search','mobile_phone_status','mobile_phone_apps','mobile_phone_screen'];
           const mutating=!read.includes(p.name);
           if(mutating && room.mode!=='write')throw new Error('읽기 전용 방에서는 수정·실행할 수 없습니다.');
@@ -268,6 +276,7 @@ class CliProvider {
           if(turn.signal.aborted||s.turn!==turn)throw new Error('작업이 중지되었습니다.');
           turn.event({kind:'status',status:'working'});
           result=await this.host('tool',{roomId:room.id,runId:room.runId,projectKey:room.projectKey,mode:room.mode,name:p.name,arguments:p.arguments||{}});
+          if(turn.signal.aborted||s.turn!==turn)throw new Error('Turn ended.');
         }
         res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(result));
       }catch(error){res.writeHead(403,{'Content-Type':'application/json'});res.end(JSON.stringify({error:error.message}));}

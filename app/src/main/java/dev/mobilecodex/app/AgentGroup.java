@@ -203,8 +203,8 @@ final class AgentGroup {
         int from = indexOf(messages, member.optString("cursorId")) + 1;
         String mode = member.optString("mode", "chat");
         String access = switch (mode) {
-            case "read" -> "작업 폴더는 mobile_* 도구로 읽기·검색만 할 수 있습니다. 수정은 Codex에게 맡기세요.";
-            case "write" -> "작업 폴더는 mobile_* 도구로 다룰 수 있습니다. 수정·명령은 앱의 승인 설정과 작업 차례를 따릅니다.";
+            case "read" -> "The selected project is shared with Codex. Use mobile_list, mobile_read and mobile_search (MCP mobile server) with project-relative paths; start with an empty path for the root. These scoped reads do not need individual approval. The CLI working directory is private runtime storage, not the project. You cannot edit or execute commands in read-only mode.";
+            case "write" -> "The selected project is shared with Codex. Start with mobile_list at an empty path, then use mobile_read/mobile_search with project-relative paths. The CLI working directory is private runtime storage, not the project. For modifications use the provided mobile file tools. mobile_exec executes in the selected project after explicit terminal approval; Linux commands run in /workspace when enabled. Respect the shared project write slot and approval decisions.";
             default -> "Project and phone tools are unavailable in chat mode. Explicit attachments from the latest user message may be inspected with the read-only attachment tools when provided.";
         };
         String header = "당신은 Mobile Codex 그룹 대화의 @" + id + " (" + name(session,id) + ")입니다. 다른 참가자: " + roster(session, id) + ".\n"

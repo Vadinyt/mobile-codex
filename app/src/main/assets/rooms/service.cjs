@@ -25,7 +25,7 @@ function start(p) {
   const prompt=String(p.prompt||'');if(!prompt||prompt.length>200000)throw new Error('에이전트에게 보낼 문맥이 비어 있거나 너무 깁니다.');
   const images=turnImages(p.images);
   // The CLI provider calls this pair a room and a member; here the room is one chat.
-  const room={id:p.sessionId,runId,mode:p.mode||'chat',projectKey:p.projectKey||''};
+  const room={id:p.sessionId,runId,mode:p.mode||'chat',projectKey:p.projectKey||'',tools:p.tools};
   const member={id:p.memberId,model:String(p.model||''),effort:String(p.effort||''),approvalMode:p.approvalMode||'ask',session:{id:String(p.nativeSession||'')}};
   const controller=new AbortController(),signal=controller.signal;let text='';
   const send=(kind,data={})=>emit('agents.event',{runId,kind,...data});

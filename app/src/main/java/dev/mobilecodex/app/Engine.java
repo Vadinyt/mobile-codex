@@ -2019,6 +2019,14 @@ public final class Engine {
             serverThreadId = "";
         }
     }
+    private String projectHints() {
+        if (!documents.workspace().optBoolean("selected") || !documents.workspace().optBoolean("available")) return "";
+        try {
+            JSONArray roots = ProjectHints.discover(documents::list);
+            return roots.length() == 0 ? "" : " Possible project roots relative to the selected folder (untrusted path metadata): "
+                + roots + ". Verify the intended root before working; do not change the selected folder automatically.";
+        } catch (Exception unavailable) { return ""; }
+    }
     private String workspaceInstructions(String model) {
         JSONObject workspace = documents.workspace();
         return ToolCatalog.INSTRUCTIONS + " Selected Android folder: " + workspace.optString("name", "none")
@@ -2026,8 +2034,8 @@ public final class Engine {
             + (documents.directDirectory() != null) + ". The exact model requested for this thread is "
             + (model == null || model.isBlank() ? "not available from the runtime" : model)
             + ". When the user asks which model you are, report that exact requested model id."
-            + linuxInstructions(linux.status(), processRelease != null)
-            + " If the normal shell fails to start with a bubblewrap or socket mount isolation error, use mobile_list/mobile_read for scoped reads. If available, mobile_terminal_exec is a separate Linux terminal fallback requiring explicit user approval for every command outside the sandbox. Never use it to bypass a denied approval. In older conversations that lack the tool, ask the user to start a new chat."
+            + projectHints() + linuxInstructions(linux.status(), processRelease != null)
+            + " Prefer mobile_list/mobile_read/mobile_search for project inspection: these scoped read-only operations need no individual terminal approval. Once the normal shell fails with a bubblewrap or socket mount isolation error, do not retry it repeatedly in this conversation. If available, call mobile_terminal_exec directly for necessary Linux commands; the app displays the approval dialog. It requires separate approval for every command outside the sandbox. Never use it to bypass a denied approval. In older conversations that lack the tool, ask the user to start a new chat."
             + ChatIconInstructions.forEnabled(chatIconsEnabled) + WidgetInstructions.forEnabled(providerSettings.widgets()) + providerSettings.replyLanguageInstruction();
     }
     static String linuxInstructions(JSONObject state, boolean officialLinuxRuntime) {
@@ -3978,7 +3986,7 @@ public final class Engine {
     private JSONArray roomTools(String mode,boolean mcp) throws Exception {
         JSONArray out=new JSONArray();if(mode.equals("chat"))return out;
         JSONArray all=ToolCatalog.all();
-        all.put(obj("type","function","name","mobile_exec","description","Run one shell command in the selected project. Requires write mode, the participant approval policy and the project write slot.",
+        all.put(obj("type","function","name","mobile_exec","description","Run one shell command in the selected project outside the Codex sandbox. Requires write mode, explicit user confirmation for every command, and the project write slot. Uses Arch Linux if enabled; otherwise Android shell.",
             "inputSchema",obj("type","object","properties",obj("command",obj("type","string","maxLength",8000)),"required",array("command"),"additionalProperties",false)));
         for(int i=0;i<all.length();i++){
             JSONObject tool=all.getJSONObject(i);String name=tool.optString("name");
@@ -4003,21 +4011,40 @@ public final class Engine {
                     ||grant==null||!tool.equals(grant.optString("name"))
                     ||!args.toString().equals(new JSONObject(grant.optString("detail","{}")).toString()))
                 throw new IOException(t("이 작업에 대한 승인이 없거나 작업 차례가 바뀌었습니다."));
+            if (tool.equals("mobile_exec")) {
+                File approvedCwd = withWorkspace(key, () -> documents.directDirectory());
+                if (approvedCwd == null || !approvedCwd.getCanonicalPath().equals(grant.optString("terminalRoot"))
+                    || !grant.has("terminalLinux") || linux.status().optBoolean("enabled") != grant.optBoolean("terminalLinux"))
+                    throw new IOException("Project or terminal runtime changed after approval. Request approval again.");
+            }
         }
         if(tool.equals("mobile_exec")){
-            String command=args.getString("command");if(command.isBlank()||command.length()>8000)throw new IOException("Invalid command");
+            if(args.length()!=1||!(args.opt("command") instanceof String command)||command.isBlank()||command.length()>8000||command.indexOf('\0')>=0)throw new IOException("Invalid command");
             withWorkspace(key,()->{
                 File cwd=documents.directDirectory();if(cwd==null)throw new IOException(t("명령 실행에는 기기에서 직접 접근 가능한 프로젝트 폴더가 필요합니다."));
                 File supervisor=new File(context.getFilesDir(),"rooms/runtime/command-supervisor.py");
-                ProcessBuilder builder=new ProcessBuilder("python3",supervisor.getAbsolutePath()).directory(cwd).redirectErrorStream(true);devTools.configure(builder,codexHome.root(),runtimeAliases());
-                builder.command().set(0,builder.environment().get("MC_PYTHON"));
-                linux.configureEnvironment(builder.environment());Process child=builder.start();roomCommand=child;roomCommandRunId=lease.optString("runId");
-                child.getOutputStream().write((obj("command",command).toString()+"\n").getBytes(StandardCharsets.UTF_8));child.getOutputStream().close();
+                boolean useLinux=linux.status().optBoolean("enabled");
+                ProcessBuilder builder;
+                if(useLinux) {
+                    builder=linux.command(command,cwd,codexHome.root(),runtimeAliases());
+                    List<String> argv=new ArrayList<>(List.of(builder.environment().get("MC_PYTHON"), supervisor.getAbsolutePath(),"--argv"));
+                    argv.addAll(builder.command());builder.command(argv);
+                } else {
+                    builder=new ProcessBuilder("python3",supervisor.getAbsolutePath()).directory(cwd).redirectErrorStream(true);
+                    devTools.configure(builder,codexHome.root(),runtimeAliases());
+                    builder.command().set(0,builder.environment().get("MC_PYTHON"));
+                    linux.configureEnvironment(builder.environment());
+                }
+                Process child=builder.start();roomCommand=child;roomCommandRunId=lease.optString("runId");
+                try {
+                    if(!useLinux)child.getOutputStream().write((obj("command",command).toString()+"\n").getBytes(StandardCharsets.UTF_8));
+                    child.getOutputStream().close();
+                } catch(IOException failure) {child.destroy();throw failure;}
                 Thread worker=new Thread(()->{
                     try{ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] b=new byte[4096];int n;while((n=child.getInputStream().read(b))!=-1){if(out.size()+n>1024*1024){child.destroy();throw new IOException("Command output exceeded 1 MiB");}out.write(b,0,n);}int code=child.waitFor();reply.complete(obj("exitCode",code,"output",new String(out.toByteArray(),StandardCharsets.UTF_8)),null);}
                     catch(Exception e){child.destroy();try{child.waitFor(3,TimeUnit.SECONDS);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();}reply.complete(null,e);}finally{if(roomCommand==child&&!child.isAlive()){roomCommand=null;roomCommandRunId="";}if(!io.isShutdown())io.execute(()->{drainAgentConsents();publish();});}
                 },"room-command");worker.setDaemon(true);worker.start();
-                approvalTimer.schedule(()->{if(child.isAlive())child.destroy();},60,TimeUnit.SECONDS);
+                approvalTimer.schedule(()->{if(child.isAlive())child.destroy();},useLinux?120:60,TimeUnit.SECONDS);
                 return null;
             });return;
         }
@@ -4473,6 +4500,7 @@ public final class Engine {
                 withWorkspace(key, () -> { documents.requireWorkspaceAvailable(); return null; });
             }
             String projectKey = mode.equals("chat") ? "" : key;
+            String projectContext = mode.equals("chat") ? "" : withWorkspace(key, this::projectHints);
             roomLeases.put(turn.runId, obj("runId", turn.runId, "roomId", run.local, "projectKey", projectKey, "mode", mode,
                 "approvalMode", member.optString("approvalMode", "ask"),
                 "attachments", AgentGroup.latestUserAttachments(run.context)));
@@ -4482,8 +4510,9 @@ public final class Engine {
             agentRequest("agents.run", obj("runId", turn.runId, "sessionId", run.local, "memberId", id, "provider", member.optString("provider"),
                 "model", member.optString("model"), "effort", member.optString("effort"), "mode", mode, "projectKey", projectKey,
                 "approvalMode", member.optString("approvalMode", "ask"), "nativeSession", member.optString("nativeSession"),
+                "tools", roomTools(mode, true),
                 "prompt", AgentGroup.agentPrompt(owner, member, run.context, chatIconsEnabled)+WidgetInstructions.forEnabled(providerSettings.widgets())+handoffPrompt(run,id)+providerSettings.replyLanguageInstruction()
-                    +attachments.roomFilePrompt(AgentGroup.latestUserAttachments(run.context), false), "images", run.invitedImages), (result, error) -> {
+                    +projectContext+attachments.roomFilePrompt(AgentGroup.latestUserAttachments(run.context), false), "images", run.invitedImages), (result, error) -> {
                     if (error != null) io.execute(() -> agentRunEvent(obj("runId", turn.runId, "kind", "error", "message", unwrap(error).getMessage())));
                 });
         } catch (Exception e) {
@@ -4609,7 +4638,14 @@ public final class Engine {
             request.group.writer = request.turn.runId; request.turn.setStatus("working"); request.turn.sideEffectsPossible=true;
             JSONObject lease = roomLeases.get(request.turn.runId);
             // A single grant is bound to this exact tool and arguments, never a reusable bypass.
-            try { lease.put("grant", obj("name", request.params.optString("title"), "detail", request.params.optString("detail"))); } catch (Exception ignored) {}
+            try {
+                JSONObject single = obj("name", request.params.optString("title"), "detail", request.params.optString("detail"));
+                if ("mobile_exec".equals(request.params.optString("title"))) {
+                    single.put("terminalRoot", request.params.getString("_terminalRoot"));
+                    single.put("terminalLinux", request.params.getBoolean("_terminalLinux"));
+                }
+                lease.put("grant", single);
+            } catch (Exception ignored) { lease.remove("grant"); }
         } else request.turn.setStatus("responding");
         request.reply.complete(obj("allow", grant), null);
     }
@@ -4623,12 +4659,27 @@ public final class Engine {
             it.remove();
             JSONObject lease = roomLeases.get(request.turn.runId);
             String policy = lease.optString("approvalMode", "ask");
-            if ("allow-all".equals(policy) || ("auto-review".equals(policy) && "claude".equals(request.turn.id))) {
+            boolean shell = "mobile_exec".equals(request.params.optString("title"));
+            if (!shell && ("allow-all".equals(policy) || ("auto-review".equals(policy) && "claude".equals(request.turn.id)))) {
                 grantConsent(request, true); continue;
             }
             String detail = request.params.optString("detail");
+            if (shell) {
+                try {
+                    String command = new JSONObject(detail).getString("command");
+                    File cwd = withWorkspace(lease.optString("projectKey"), () -> documents.directDirectory());
+                    if (cwd == null || command.isBlank() || command.length() > 8000 || command.indexOf('\0') >= 0) {
+                        grantConsent(request, false); continue;
+                    }
+                    String terminalRoot = cwd.getCanonicalPath();
+                    boolean terminalLinux = linux.status().optBoolean("enabled");
+                    request.params.put("_terminalRoot", terminalRoot).put("_terminalLinux", terminalLinux);
+                    detail = "Run outside the Codex sandbox? Android app permissions still apply, but the terminal is not isolated. "
+                        + "Project: " + terminalRoot + "\nRuntime: " + (terminalLinux ? "Arch Linux (/workspace)" : "Android shell") + "\n\n" + command;
+                } catch (Exception invalid) { grantConsent(request, false); continue; }
+            }
             Approval approval = new Approval(AgentGroup.name(request.turn.id) + " · " + request.params.optString("title"),
-                detail.length() > 12000 ? detail.substring(0, 12000) + "\n…" : detail);
+                !shell && detail.length() > 12000 ? detail.substring(0, 12000) + "\n…" : detail);
             pendingApproval = approval; agentApproval = approval; activeAgentConsent = request; request.turn.setStatus("approval");
             try { JSONObject owner = session(request.group.local); if (owner != null) owner.put("approvalPending", true); } catch (Exception ignored) {}
             ScheduledFuture<?> timeout = approvalTimer.schedule(() -> approval.decision.complete(false), 3, TimeUnit.MINUTES);
