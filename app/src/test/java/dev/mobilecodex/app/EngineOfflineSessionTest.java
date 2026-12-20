@@ -396,7 +396,8 @@ public class EngineOfflineSessionTest {
     }
     @Test public void attachmentOnlyTurnUsesProtocolInputsAndFailedTurnDoesNotCreateLocalThread() throws Exception {
         Engine engine = new Engine(context); loggedIn(engine);
-        JSONObject image = engine.attachments.store(new java.io.ByteArrayInputStream(png()), "picture.png", "image/png");
+        byte[] imageBytes = png();
+        JSONObject image = engine.attachments.store(new java.io.ByteArrayInputStream(imageBytes), "picture.png", "image/png");
         JSONObject text = engine.attachments.store(new java.io.ByteArrayInputStream("notes".getBytes(StandardCharsets.UTF_8)), "notes.txt", "text/plain");
         java.util.ArrayList<JSONObject> calls = new java.util.ArrayList<>();
         engine.setTestTransport((method, params) -> {
@@ -410,7 +411,17 @@ public class EngineOfflineSessionTest {
         JSONObject turn = calls.stream().filter(c -> c.optString("method").equals("turn/start")).findFirst().get().getJSONObject("params");
         assertEquals(context.getFilesDir().toPath().resolve("workspace").toString(), turn.getString("cwd"));
         JSONArray input = turn.getJSONArray("input");
-        assertTrue(types(input).contains("localImage")); assertTrue(types(input).contains("skill")); assertTrue(types(input).contains("mention"));
+        assertTrue(types(input).contains("image")); assertTrue(types(input).contains("skill")); assertTrue(types(input).contains("mention"));
+        assertFalse(types(input).contains("localImage"));
+        int imageCount = 0;
+        for (int i = 0; i < input.length(); i++) {
+            JSONObject part = input.getJSONObject(i);
+            if (!"image".equals(part.getString("type"))) continue;
+            imageCount++;
+            assertEquals("data:image/png;base64," + Base64.getEncoder().encodeToString(imageBytes), part.getString("url"));
+            assertFalse(part.has("path"));
+        }
+        assertEquals(1, imageCount);
         assertTrue(input.toString().contains(text.getString("filename")));
         JSONObject accepted = handle(engine, "state", new JSONObject());
         String localThread = accepted.getString("threadId");
