@@ -256,7 +256,7 @@ public final class Engine {
         JSONArray invitedImages;
         final Set<String> attempted=new LinkedHashSet<>();
         final PeerTask peer = new PeerTask();
-        String teamMode="manual"; boolean automaticReview, readOnlyClaude; int followUpCalls, reviewRetries;
+        String teamMode="manual"; boolean automaticReview, readOnlyClaude; int reviewRetries;
         boolean quotaEnabled,delegationUsed,codexSideEffectsPossible;
         int quotaThreshold=10;
         String quotaAccount="",delegatedSource="",delegatedTarget="",delegationReason="",delegationProgress="";
@@ -4469,14 +4469,13 @@ public final class Engine {
             run.peer.completed(self,"completed",text);
             return;
         }
-        if(!run.teamMode.equals("manual")||run.followUpCalls>=4)return;
+        if(!run.teamMode.equals("manual"))return;
         // Coalesce only pending calls; a new completed reply can call the same peer again.
         if(run.delegationUsed&&self.equals(run.delegatedTarget))return; // no delegated chain
         for (String next : AgentGroup.followUps(text, session, self)) {
             if(run.delegationUsed&&(next.equals(run.delegatedSource)||next.equals(run.delegatedTarget)))continue;
             if(run.pendingHandoff!=null&&(next.equals(run.pendingHandoff.source())||next.equals(run.pendingHandoff.target())))continue;
-            if(run.followUpCalls>=4)break;
-            if(run.queue.add(next))run.followUpCalls++;
+            run.queue.add(next);
             run.queueCallers.computeIfAbsent(next, key -> new LinkedHashSet<>()).add(self);
         }
     }
