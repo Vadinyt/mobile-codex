@@ -256,6 +256,7 @@ public final class Engine {
         JSONArray invitedImages;
         final Set<String> attempted=new LinkedHashSet<>();
         final PeerTask peer = new PeerTask();
+        String teamMode="manual"; boolean automaticReview, readOnlyClaude; int followUpCalls, reviewRetries;
         boolean quotaEnabled,delegationUsed,codexSideEffectsPossible;
         int quotaThreshold=10;
         String quotaAccount="",delegatedSource="",delegatedTarget="",delegationReason="",delegationProgress="";
@@ -426,7 +427,7 @@ public final class Engine {
             "savedMessageIds", savedMessageIds(),
             "messageHistory", messageHistory(active == null ? null : active.optJSONArray("messages"), snapshotMessageStart()),
             "fastMode", active != null && active.optBoolean("fastMode"),
-            "shellMountFailure", active != null && active.optBoolean("shellMountFailure"), "shellFailureBackend", active == null ? "" : active.optString("shellFailureBackend"), "codexRuntimeBackend", ready ? (processRelease == null ? "bundled-android" : "official-linux") : "disconnected", "agents", agentsView(), "agentProviders", uiJsonCopy(agentProviders), "agentRun", agentRunView(), "lastPeerTask", active == null ? JSONObject.NULL : uiJsonCopy(active.opt("lastPeerTask")),
+            "shellMountFailure", active != null && active.optBoolean("shellMountFailure"), "shellFailureBackend", active == null ? "" : active.optString("shellFailureBackend"), "shellFailureCount",active==null?0:active.optInt("shellFailureCount"), "codexRuntimeBackend", ready ? (processRelease == null ? "bundled-android" : "official-linux") : "disconnected", "teamMode", TeamRouting.mode(active), "agents", agentsView(), "agentProviders", uiJsonCopy(agentProviders), "agentRun", agentRunView(), "lastPeerTask", active == null ? JSONObject.NULL : uiJsonCopy(active.opt("lastPeerTask")),
             "providerDefaults", providerSettings.defaults(), "replyLanguage", providerSettings.replyLanguage(), "localModels", providerSettings.localProfiles(), "widgetsEnabled", providerSettings.widgets(), "quotaDelegation",providerSettings.delegation(),
             "codexName", active==null?providerSettings.preference("codex").optString("name","Codex"):active.optString("codexName","Codex"),
             "codexAlias", active==null?providerSettings.preference("codex").optString("alias"):active.optString("codexAlias"),
@@ -544,8 +545,15 @@ public final class Engine {
         if (models == null) models = new JSONArray();
     }
     private void persist() {
-        try { persistSessions(sessions); }
-        catch (IOException e) { error("sessions.save", obj("message", t("대화 기록을 저장하지 못했습니다."))); }
+        try {
+            GroupRun run=group;
+            if(run!=null && run.peer.attempted){
+                JSONObject owner=session(run.local);
+                if(owner!=null)owner.put("lastPeerTask",run.peer.status());
+            }
+            persistSessions(sessions);
+        }
+        catch (IOException | org.json.JSONException e) { error("sessions.save", obj("message", t("대화 기록을 저장하지 못했습니다."))); }
     }
     /** Writes an already-staged session state. Mutating RPCs use this directly so they cannot report a durable success on I/O failure. */
     private void persistSessions(JSONArray value) throws IOException {
@@ -576,6 +584,7 @@ public final class Engine {
         for (int i = 0; i < sessions.length(); i++) {
             try {
                 JSONObject session = sessions.optJSONObject(i); if (session == null) continue;
+                changed |= TeamRouting.recover(session);
                 // Conversations belong to this app installation, not to the
                 // credential currently used for the next Codex request.
                 if (session.has("accountProfileKey")) { session.remove("accountProfileKey"); changed = true; }
@@ -1165,7 +1174,7 @@ public final class Engine {
             try {
                 if (sessionStore.recoveryRequired() && action.startsWith("chat.") && !action.equals("chat.stop"))
                     throw new DiagnosticFailure.StorageFailure(t("대화 기록을 저장할 수 없습니다. 복구가 필요합니다. 원본은 보존되어 있습니다."), null);
-                if (Set.of("terminal.run", "files.mutate", "changes.restore", "recovery.restore").contains(action) && (!roomLeases.isEmpty() || (roomCommand != null && roomCommand.isAlive())))
+                if (Set.of("terminal.run", "files.mutate", "changes.restore", "recovery.restore").contains(action) && (!roomLeases.isEmpty() || (roomCommand != null && roomCommand.isAlive()) || projectHasCodexTurn(documents.key())))
                     throw new IOException(t("초대한 에이전트의 작업을 중지한 뒤 파일이나 명령을 실행해 주세요."));
                 switch (action) {
                     case "sessions.storage" -> reply.complete(sessionStore.status(), null);
@@ -1490,6 +1499,17 @@ public final class Engine {
                     }
                     case "chat.resume" -> { resume(args.getString("id")); draftAgents = new JSONArray(); reply.complete(snapshot(), null); }
                     case "chat.agents.set" -> { setAgents(args.optJSONArray("agents")); reply.complete(snapshot(), null); }
+                    case "chat.team.set" -> {
+                        if(!args.has("expectedThreadId"))throw new IOException("Chat identity required.");
+                        requireChatScope(args); ensureEngineIdle();
+                        String mode=args.getString("mode");
+                        if(active==null||AgentGroup.member(active,"claude")==null||!TeamRouting.MODES.contains(mode))
+                            throw new IOException("Choose a valid team mode in a chat with Claude.");
+                        Object previous=active.opt("teamMode");
+                        active.put("teamMode",mode);
+                        try{persistSessions(sessions);}catch(IOException failure){if(previous==null)active.remove("teamMode");else active.put("teamMode",previous);throw failure;}
+                        publish(); reply.complete(snapshot(),null);
+                    }
                     case "chat.agents.clearApprovals" -> {
                         requireChatScope(args); ensureEngineIdle();
                         if(active!=null)active.remove(RememberedFileApproval.KEY);
@@ -2934,6 +2954,7 @@ public final class Engine {
         GroupRun previousRun = group; if (previousRun != null) cancelGroup(previousRun);
         if (roomCommand != null && roomCommand.isAlive()) throw new IOException(t("이전 명령이 종료 중입니다. 잠시 후 다시 보내 주세요."));
         if (ProContextBuilder.MODEL_ID.equals(model)) throw new IOException(t("GPT-6-Pro 웹 모델은 전용 전송 경로를 사용해야 합니다."));
+        if (terminal.busy()) throw new IOException("Finish the running terminal command before starting a chat turn.");
         if (text.length() > 50000) throw new IOException(t("메시지는 최대 50,000자까지 입력할 수 있습니다."));
         documents.requireWorkspaceAvailable();
         JSONArray input = input(text, attachmentIds, skills, mentions);
@@ -2980,10 +3001,17 @@ public final class Engine {
         JSONObject owner = candidate == null ? active : candidate;
         if (policy != null) owner.put("signedHostTask", true);
         if (candidate != null && draftAgents.length() > 0) candidate.put("agents", new JSONArray(draftAgents.toString()));
-        List<String> targets = AgentGroup.grouped(owner) ? AgentGroup.targets(text, owner) : List.of(AgentGroup.CODEX);
+        boolean claudeReady=false;
+        for(int i=0;i<agentProviders.length();i++){
+            JSONObject row=agentProviders.optJSONObject(i);
+            if(row!=null&&"claude".equals(row.optString("id"))&&"ready".equals(row.optString("state")))claudeReady=true;
+        }
+        TeamRouting.Plan team = TeamRouting.plan(owner,text,policy!=null||consultPro,
+            (skills!=null&&skills.length()>0)||(mentions!=null&&mentions.length()>0),claudeReady);
+        List<String> targets = team.targets();
         JSONObject quotaPolicy=providerSettings.delegation();
         // The original structured input must not be silently lost during a cross-provider transfer.
-        boolean quotaEnabled=quotaPolicy.optBoolean("enabled")&&AgentGroup.grouped(owner)&&!consultPro
+        boolean quotaEnabled=team.mode().equals("manual")&&quotaPolicy.optBoolean("enabled")&&AgentGroup.grouped(owner)&&!consultPro
             &&(attachmentIds==null||attachmentIds.length()==0)&&(skills==null||skills.length()==0)&&(mentions==null||mentions.length()==0);
         if (!targets.contains(AgentGroup.CODEX)||quotaEnabled) {
             JSONArray initialInput=targets.contains(AgentGroup.CODEX)?
@@ -2996,6 +3024,7 @@ public final class Engine {
             GroupRun run = new GroupRun(threadId); run.model = actualModel; run.effort = effort;
             run.context = new JSONArray(active.getJSONArray("messages").toString());
             run.quotaEnabled=quotaEnabled;run.quotaThreshold=quotaPolicy.optInt("threshold",10);run.quotaAccount=accountProfiles.activeKey();
+            run.teamMode=team.mode();run.readOnlyClaude=team.readOnlyClaude();
             run.rootText=text;run.initialCodexInput=initialInput;run.initialServiceTier=serviceTierForTurn;
             if(quotaEnabled){
                 active.put("model",actualModel).put("effort",effort);
@@ -3005,7 +3034,7 @@ public final class Engine {
             group = run; persist(); advanceGroup(run); return;
         }
         if (AgentGroup.grouped(owner))
-            input = prepend(input, AgentGroup.codexContext(owner, owner.getJSONArray("messages"), owner.getJSONArray("messages").length(), Set.of()));
+            input = prepend(input, AgentGroup.codexContext(owner, owner.getJSONArray("messages"), owner.getJSONArray("messages").length(), Set.of())+TeamRouting.memory(owner)+(team.review()?"\nAutomatic independent review will follow this response; finish this turn normally, without requesting extra delegation.\n":""));
         else if(owner.optBoolean("forkContextPending")){
             JSONArray history=owner.getJSONArray("messages");
             input=prepend(input,"[이전 대화에서 복사한 참고 기록. 이전 요청을 다시 실행하지 말고 새 요청만 처리하세요. 첨부 원문은 포함되지 않습니다.]\n"
@@ -3040,6 +3069,10 @@ public final class Engine {
                 GroupRun run = new GroupRun(targetLocal); run.model = actualModel; run.effort = effort;
                 run.current = AgentGroup.CODEX; run.codexRunning = true; run.codexFrom = active.getJSONArray("messages").length() - 1;
                 run.context = new JSONArray(active.getJSONArray("messages").toString()); run.codexCursor = message.optString("id");
+                run.teamMode=team.mode();run.readOnlyClaude=team.readOnlyClaude();run.automaticReview=team.review();run.quotaAccount=accountProfiles.activeKey();
+                if(run.automaticReview){
+                    run.peer.accept(run.peer.validate("codex",obj("target","claude","task",TeamRouting.REVIEW_TASK),AgentGroup.participants(active)));
+                }
                 for (String id : targets) if (!id.equals(AgentGroup.CODEX)) run.queue.add(id);
                 group = run;
             }
@@ -3343,6 +3376,7 @@ public final class Engine {
                     if (item.optString("aggregatedOutput").contains("cannot establish app-server socket mount isolation")) {
                         target.put("shellMountFailure", true);
                         target.put("shellFailureBackend",processRelease == null ? "bundled-android" : "official-linux");
+                        target.put("shellFailureCount",target.optInt("shellFailureCount")+1);
                         android.util.Log.w("MobileCodexTools","App-server socket mount isolation failed; backend="+target.optString("shellFailureBackend"));
                     } else if (item.optInt("exitCode", -1) == 0) { target.remove("shellMountFailure"); target.remove("shellFailureBackend"); }
                 }
@@ -3974,7 +4008,7 @@ public final class Engine {
                         reply.complete(obj("argv",new JSONArray(builder.command())),null);
                     }
                     case "host.tools" -> {
-                        JSONObject lease=requireRoomLease(p);reply.complete(obj("tools",roomTools(lease.optString("mode"),true)),null);
+                        JSONObject lease=requireRoomLease(p);reply.complete(obj("tools",roomTools(lease.optString("mode"),true,lease.optBoolean("reviewOnly"))),null);
                     }
                     case "host.tool" -> {
                         JSONObject lease=requireRoomLease(p);
@@ -4010,7 +4044,7 @@ public final class Engine {
         if(p.has("projectKey")&&!p.optString("projectKey").equals(lease.optString("projectKey")))throw new IOException("Room project changed");
         return lease;
     }
-    private JSONArray roomTools(String mode,boolean mcp) throws Exception {
+    private JSONArray roomTools(String mode,boolean mcp,boolean reviewOnly) throws Exception {
         JSONArray out=new JSONArray();if(mode.equals("chat"))return out;
         JSONArray all=ToolCatalog.all();
         all.put(PeerTask.tool());
@@ -4018,7 +4052,7 @@ public final class Engine {
             "inputSchema",obj("type","object","properties",obj("command",obj("type","string","maxLength",8000)),"required",array("command"),"additionalProperties",false)));
         for(int i=0;i<all.length();i++){
             JSONObject tool=all.getJSONObject(i);String name=tool.optString("name");
-            if(name.equals("mobile_consult_pro"))continue;
+            if(name.equals("mobile_consult_pro")||(reviewOnly&&!TeamRouting.reviewerTool(name)))continue;
             if(mode.equals("read")&&!PeerTask.NAME.equals(name)&&!ToolCatalog.READ.contains(name)&&!Set.of("mobile_phone_status","mobile_phone_apps","mobile_phone_screen").contains(name))continue;
             out.put(mcp?obj("name",name,"description",tool.optString("description"),"inputSchema",tool.getJSONObject("inputSchema")):tool);
         }
@@ -4026,6 +4060,7 @@ public final class Engine {
     }
     private void roomTool(JSONObject lease,String tool,JSONObject args,Reply reply) throws Exception {
         String mode=lease.optString("mode"),key=lease.optString("projectKey"),roomId=lease.optString("roomId");
+        if(lease.optBoolean("reviewOnly")&&!TeamRouting.reviewerTool(tool))throw new IOException("Automatic reviewers have read-only project access.");
         if (PeerTask.NAME.equals(tool) && Set.of("read","write").contains(mode)) {
             GroupRun run = group;
             String id = lease.optString("runId");
@@ -4036,6 +4071,7 @@ public final class Engine {
         }
         boolean read=ToolCatalog.READ.contains(tool)||Set.of("mobile_phone_status","mobile_phone_apps","mobile_phone_screen").contains(tool);
         if(mode.equals("chat")||(!read&&!mode.equals("write")))throw new IOException(t("이 에이전트에게 허용되지 않은 도구입니다."));
+        if(!read&&terminal.busy())throw new IOException("Finish the running terminal command first.");
         if(!read&&permissionMode.equals("read-only"))throw new IOException(t("앱의 파일 권한이 읽기 전용입니다."));
         if(!read&&roomCommand!=null&&roomCommand.isAlive())throw new IOException(t("승인한 명령이 실행 중입니다. 명령이 끝난 뒤 다음 작업을 요청해 주세요."));
         if(!read){
@@ -4198,7 +4234,7 @@ public final class Engine {
         JSONArray active = new JSONArray(); JSONObject states = obj(), clocks=obj();
         if (run.codexRunning) { active.put(AgentGroup.CODEX); try { states.put(AgentGroup.CODEX, "responding"); clocks.put(AgentGroup.CODEX,codexClockView(run.local)); } catch (Exception ignored) {} }
         for (AgentTurn turn : run.active.values()) { active.put(turn.id); try { states.put(turn.id, turn.status); clocks.put(turn.id,obj("ms",turn.workTime(),"running",turn.clockRunning())); } catch (Exception ignored) {} }
-        return obj("current", run.current, "active", active, "states", states, "queue", queue,"clocks",clocks,"peerTask",run.peer.status());
+        return obj("current", run.current, "active", active, "states", states, "queue", queue,"clocks",clocks,"peerTask",run.peer.status(),"reviewRetries",run.reviewRetries);
     }
     /** Invites, reconfigures or removes agents of the open chat (or of the next new chat). */
     private void setAgents(JSONArray changes) throws Exception {
@@ -4431,12 +4467,14 @@ public final class Engine {
             run.peer.completed(self,"completed",text);
             return;
         }
+        if(!run.teamMode.equals("manual")||run.followUpCalls>=4)return;
         // Coalesce only pending calls; a new completed reply can call the same peer again.
         if(run.delegationUsed&&self.equals(run.delegatedTarget))return; // no delegated chain
         for (String next : AgentGroup.followUps(text, session, self)) {
             if(run.delegationUsed&&(next.equals(run.delegatedSource)||next.equals(run.delegatedTarget)))continue;
             if(run.pendingHandoff!=null&&(next.equals(run.pendingHandoff.source())||next.equals(run.pendingHandoff.target())))continue;
-            run.queue.add(next);
+            if(run.followUpCalls>=4)break;
+            if(run.queue.add(next))run.followUpCalls++;
             run.queueCallers.computeIfAbsent(next, key -> new LinkedHashSet<>()).add(self);
         }
     }
@@ -4522,7 +4560,8 @@ public final class Engine {
     private void startCodexForGroup(GroupRun run, JSONObject session, JSONArray callers) {
         run.codexCallers = callers; run.codexSideEffectsPossible=false;
         try {
-            if (active != session || !run.local.equals(threadId)) return;
+            if (active != session || !run.local.equals(threadId)) { run.peer.completed("codex","failed","Chat changed."); return; }
+            if(terminal.busy())throw new IOException("Finish the running terminal command first.");
             if (roomCommand != null && roomCommand.isAlive()) throw new IOException(t("이전 명령이 종료 중입니다. 잠시 후 다시 보내 주세요."));
             start();
             if (account.length() == 0) throw new IOException(t("ChatGPT 계정으로 로그인해 주세요."));
@@ -4576,7 +4615,9 @@ public final class Engine {
         else if (agentBridge != null) agentBridge.stop(runId);
     }
     private void startAgent(GroupRun run, JSONObject owner, JSONObject member, JSONArray callers) {
-        String id = member.optString("id"), mode = member.optString("mode", "chat"), key = owner.optString("workspaceKey");
+        String id = member.optString("id"), key = owner.optString("workspaceKey");
+        boolean reviewOnly = id.equals("claude") && (run.automaticReview || run.readOnlyClaude);
+        String mode = reviewOnly ? TeamRouting.reviewMode(member) : member.optString("mode","chat");
         JSONObject message = obj("id", UUID.randomUUID().toString(), "role", "assistant", "agent", id, "agentName", AgentGroup.name(owner,id),
             "text", "", "status", "streaming", "createdAt", System.currentTimeMillis(), "callers", callers);
         AgentTurn turn = new AgentTurn(id, message, lastMessageId(run.context));
@@ -4604,19 +4645,21 @@ public final class Engine {
                 if (terminal.busy()) throw new IOException(t("실행 중인 터미널 명령을 먼저 중지해 주세요."));
                 withWorkspace(key, () -> { documents.requireWorkspaceAvailable(); return null; });
             }
+            JSONObject effectiveMember = new JSONObject(member.toString());
+            if(reviewOnly)effectiveMember.put("mode",mode).put("approvalMode","ask");
             String projectKey = mode.equals("chat") ? "" : key;
             String projectContext = mode.equals("chat") ? "" : withWorkspace(key, this::projectHints);
             roomLeases.put(turn.runId, obj("runId", turn.runId, "roomId", run.local, "projectKey", projectKey, "mode", mode,
-                "approvalMode", member.optString("approvalMode", "ask"),
+                "approvalMode", effectiveMember.optString("approvalMode", "ask"), "reviewOnly",reviewOnly,
                 "attachments", AgentGroup.latestUserAttachments(run.context)));
             context.startForegroundService(new Intent(context, EngineService.class));
             if (run.invitedImages == null)
                 run.invitedImages = attachments.roomImages(AgentGroup.latestUserAttachments(run.context));
             agentRequest("agents.run", obj("runId", turn.runId, "sessionId", run.local, "memberId", id, "provider", member.optString("provider"),
                 "model", member.optString("model"), "effort", member.optString("effort"), "mode", mode, "projectKey", projectKey,
-                "approvalMode", member.optString("approvalMode", "ask"), "nativeSession", member.optString("nativeSession"),
-                "tools", roomTools(mode, true),
-                "prompt", AgentGroup.agentPrompt(owner, member, run.context, chatIconsEnabled)+run.peer.prompt(id)+WidgetInstructions.forEnabled(providerSettings.widgets())+handoffPrompt(run,id)+providerSettings.replyLanguageInstruction()
+                "approvalMode", effectiveMember.optString("approvalMode", "ask"), "nativeSession", member.optString("nativeSession"),
+                "tools", roomTools(mode, true,reviewOnly),
+                "prompt", AgentGroup.agentPrompt(owner, effectiveMember, run.context, chatIconsEnabled)+(reviewOnly?"\nYou are a read-only reviewer; do not delegate or attempt edits, shell commands or phone tools.\n":"")+(run.peer.attempted?"":TeamRouting.memory(owner))+run.peer.prompt(id)+WidgetInstructions.forEnabled(providerSettings.widgets())+handoffPrompt(run,id)+providerSettings.replyLanguageInstruction()
                     +projectContext+attachments.roomFilePrompt(AgentGroup.latestUserAttachments(run.context), false), "images", run.invitedImages), (result, error) -> {
                     if (error != null) io.execute(() -> agentRunEvent(obj("runId", turn.runId, "kind", "error", "message", unwrap(error).getMessage())));
                 });
@@ -4663,6 +4706,15 @@ public final class Engine {
                     boolean interrupted=data.optBoolean("interrupted"),confirmed=data.optBoolean("terminationConfirmed");
                     message.put("status", interrupted ? "interrupted" : "error").put("error", data.optString("message"));
                     appendAgentMessage(owner, turn); endAgentTurn(run, turn);
+                    if(run.automaticReview&&run.reviewRetries==0&&"claude".equals(turn.id)&&member!=null
+                        && owner==active&&threadId.equals(run.local)&&owner.optString("workspaceKey").equals(documents.key())
+                        && java.util.Objects.equals(run.quotaAccount,accountProfiles.activeKey())
+                        && TeamRouting.retryableReview(interrupted,confirmed,turn.sideEffectsPossible,message.optString("text"),data.optString("message"))){
+                        run.reviewRetries++;
+                        message.put("error", data.optString("message")+" — retrying the read-only review once.");
+                        startAgent(run,owner,member,array("codex"));
+                        persist();publish();advanceGroup(run);return;
+                    }
                     boolean handed=tryCompletedHandoff(run,owner,turn.id,turn.runId,interrupted,
                         !interrupted&&QuotaDelegation.quotaError(data.optString("message"),null),turn.sideEffectsPossible,confirmed,message.optString("text"));
                     if(!handed){run.failed=true;run.peer.completed(turn.id,interrupted?"interrupted":"failed","Provider turn did not complete.");}
@@ -4732,7 +4784,7 @@ public final class Engine {
     }
     private boolean canWrite(AgentConsent request) {
         JSONObject lease = roomLeases.get(request.turn.runId);
-        return lease != null && !projectHasCodexTurn(lease.optString("projectKey"))
+        return lease != null && !terminal.busy() && !projectHasCodexTurn(lease.optString("projectKey"))
             && (request.group.writer.isBlank() || request.group.writer.equals(request.turn.runId))
             && (roomCommand == null || !roomCommand.isAlive());
     }
@@ -4848,6 +4900,7 @@ public final class Engine {
         return bin;
     }
     private JSONObject runTerminal(String command) throws Exception {
+        if (hasRunningTurns() || group != null) throw new IOException("Finish the current chat work before running a terminal command.");
         if (terminal.busy()) throw new IOException(t("터미널 명령이 실행 중입니다."));
         if (command.isBlank()) throw new IOException(t("명령을 입력해 주세요."));
         documents.requireWorkspaceAvailable();

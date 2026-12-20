@@ -229,6 +229,7 @@
       const status=value=>labels[value]?.[korean()?1:0]||value;
       panel.append(el('strong',korean()?'동료 작업':'Peer tasks'),el('small',name(task.source)+' · '+status(task.phase),'muted'));
       const rows=task.tasks||[];
+      if(current===task&&state.agentRun?.reviewRetries)panel.append(el('small',korean()?'종료가 확인된 읽기 전용 검토를 한 번 재시도합니다.':'Retrying the terminated read-only review once.','muted'));
       const finished=rows.filter(r=>['completed','failed','interrupted','cancelled','declined'].includes(r.status)).length;
       if(rows.length){
         const progress=el('progress');progress.max=rows.length;progress.value=finished;progress.setAttribute('aria-label',korean()?'동료 응답 진행률':'Peer response progress');
@@ -241,9 +242,41 @@
         if(row.result)section.append(el('p',row.result));
         panel.append(section);
       }
+      if(rows.some(r=>['failed','interrupted'].includes(r.status)))panel.append(el('small',korean()?'실패한 검토는 자동 재실행되지 않습니다. 필요한 경우 @claude로 새 읽기 전용 검토를 요청하세요.':'Failed reviews are not replayed. Request a fresh review with @claude after checking the provider status.','muted'));
       if(task.synthesis){const details=el('details');details.append(el('summary',korean()?'최종 답변':'Synthesis'),el('p',task.synthesis));panel.append(details);}
       if(current===task&&state.busy&&!['done','declined','failed','cancelled'].includes(task.phase))
         panel.append(btn(korean()?'그룹 중지':'Cancel group',()=>call('chat.stop',{expectedThreadId:state.threadId})));
+      return panel;
+    }
+    function teamSettings(state) {
+      if(!state.threadId || !agents().some(a=>a.id==='claude'))return null;
+      const panel=el('section',null,'agent-settings');
+      panel.id='team-routing';
+      const tr=(en,ko)=>korean()?ko:en;
+      const options=[
+        {id:'manual',label:tr('Manual / everyone','수동 / 모두')},
+        {id:'smart',label:tr('Smart routing','자동 배정')},
+        {id:'parallel',label:tr('Parallel analysis','병렬 분석')},
+        {id:'review',label:tr('Codex → Claude → Codex','Codex → Claude → Codex')}
+      ];
+      const choice=select(options,state.teamMode||'manual',tr('Team workflow','팀 작업 방식'));
+      choice.disabled=!!state.busy;
+      const descriptions={
+        manual:tr('Mentions select participants; no mention calls everyone.','호출명으로 참가자를 선택합니다. 호출명이 없으면 모두 응답합니다.'),
+        smart:tr('Codex handles development and tools. Start a read-only request with Review:, Audit:, Inspect: or Analyze: to route eligible tasks to Claude.','개발과 도구는 Codex가 처리합니다. Review:, Audit:, Inspect:, Analyze:로 시작하는 읽기 작업은 Claude가 담당할 수 있습니다.'),
+        parallel:tr('Both receive the same request; Claude has read-only project access. Explicit skills or app mentions remain with Codex.','두 참가자가 같은 요청을 받습니다. Claude는 프로젝트 읽기만 가능합니다. 명시된 스킬과 앱 호출은 Codex가 담당합니다.'),
+        review:tr('Codex works, Claude independently reviews read-only, then Codex synthesizes. Uses up to three model turns.','Codex 작업 후 Claude가 읽기 전용 검토를 하고 Codex가 종합합니다. 최대 세 번의 모델 응답을 사용합니다.')
+      };
+      const help=el('small',descriptions[choice.value],'muted');
+      choice.onchange=async()=>{
+        const selected=choice.value;
+        if(selected!=='manual'&&!window.confirm(tr('Enable this workflow for this chat? Eligible unmentioned requests, shared conversation history and current attachments may be sent to Codex and Claude. Normal permissions still apply; automatic Claude turns are read-only and use provider quota.','이 대화에 팀 작업 방식을 활성화할까요? 공유 대화와 현재 첨부 파일이 Codex와 Claude에 전달될 수 있습니다. 기존 권한은 유지되며 Claude 자동 작업은 읽기 전용입니다.'))){choice.value=state.teamMode||'manual';return;}
+        choice.disabled=true;
+        try{await call('chat.team.set',{expectedThreadId:state.threadId,mode:selected});}
+        catch(error){choice.value=state.teamMode||'manual';toast(error.message);}
+        finally{choice.disabled=!!getState().busy;help.textContent=descriptions[choice.value];panelSignature='';renderPanel();}
+      };
+      panel.append(field(tr('Team workflow','팀 작업 방식'),choice),help,el('small',tr('Explicit @mentions override routing. Reviewers cannot execute commands or change files.','명시된 @호출은 자동 배정에 우선합니다. 검토자는 명령 실행이나 파일 변경을 할 수 없습니다.'),'muted'));
       return panel;
     }
     function renderPanel() {
@@ -251,15 +284,15 @@
       const panel = $('agents-panel'); if (!panel || panel.hidden) return;
       const state = getState(); renderInvocationHistory();
       if(clockState!==state){clockState=state;clockReceivedAt=performance.now();}
-      const signature = JSON.stringify([state.threadId, state.agents, state.agentRun, state.lastPeerTask, !!state.codexClock,state.localModels,state.codexName, getCharacters()?.packs, getCharacters()?.selectedPackId, state.approvalMode, state.busy, catalog, state.models?.length, $('model').value, $('effort').value, [...expanded], window.MobileCodexLocale?.language?.()]);
+      const signature = JSON.stringify([state.threadId, state.teamMode, state.agents, state.agentRun, state.lastPeerTask, !!state.codexClock,state.localModels,state.codexName, getCharacters()?.packs, getCharacters()?.selectedPackId, state.approvalMode, state.busy, catalog, state.models?.length, $('model').value, $('effort').value, [...expanded], window.MobileCodexLocale?.language?.()]);
       // Never rebuild a select the user is operating.
       if (signature === panelSignature || (panel.contains(document.activeElement) && document.activeElement.tagName === 'SELECT')) { updateClocks(); return; }
       panelSignature = signature;
       const modelName = id => (state.models || []).find(m => (m.model || m.id) === id)?.displayName || id;
       const list = [card('codex', state.codexName||'Codex', modelName($('model').value), codexSettings)];
       for (const agent of agents()) list.push(card(agent.id, agent.name, (agent.id==='local'?cap(agent.id).models?.find(m=>m.id===agent.model)?.label||t('등록된 로컬 모델을 찾을 수 없습니다.'):agent.model) || t(PROVIDER_STATE[cap(agent.id).state] || '확인 전'), () => agentSettings(agent), agent.character));
-      const dashboard=taskDashboard(state);
-      $('agents-list').replaceChildren(...(dashboard?[dashboard,...list]:list)); updateClocks();
+      const dashboard=taskDashboard(state),team=teamSettings(state);
+      $('agents-list').replaceChildren(...[team,dashboard,...list].filter(Boolean)); updateClocks();
       $('agents-invite').disabled = inviteAgents().every(a => agents().some(x => x.id === a.id));
     }
     function setPanelOpen(open) {

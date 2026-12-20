@@ -164,16 +164,37 @@ final class AgentGroup {
     }
     /** Messages after the cursor, newest kept when the whole backlog does not fit. */
     static String transcript(JSONArray messages, int from, int to, Set<String> skip, int budget) {
-        ArrayDeque<String> lines = new ArrayDeque<>(); int size = 0, omitted = 0;
+        if (budget <= 0) return "";
+        // Keep the most recent request even if a single generated answer is huge.
+        ArrayDeque<String> lines = new ArrayDeque<>();
+        int size = 0, omitted = 0;
+        int available = Math.max(0,budget - 96);
+        int requestIndex=-1;
+        for(int i=Math.min(to,messages.length())-1;i>=Math.max(0,from);i--){
+            JSONObject m=messages.optJSONObject(i);
+            if(m!=null&&"user".equals(m.optString("role"))&&shareable(m)&&!skip.contains(m.optString("id"))){requestIndex=i;break;}
+        }
+        String request=requestIndex<0?"":boundedLine(line(messages.optJSONObject(requestIndex)),Math.min(50000,available/2));
+        int reserved=requestIndex<0?0:request.length()+2;
         for (int i = Math.min(to, messages.length()) - 1; i >= Math.max(0, from); i--) {
             JSONObject message = messages.optJSONObject(i);
             if (!shareable(message) || skip.contains(message.optString("id"))) continue;
-            String value = line(message);
-            if (size + value.length() + 2 > budget) { omitted++; continue; }
-            lines.addFirst(value); size += value.length() + 2;
+            if(i==requestIndex){lines.addFirst(request);size+=reserved;reserved=0;continue;}
+            int remaining=available-size-reserved-2;
+            if(remaining<128){omitted++;continue;}
+            String value=boundedLine(line(message),Math.min(remaining,48000));
+            lines.addFirst(value);size+=value.length()+2;
         }
         String body = String.join("\n\n", lines);
-        return omitted == 0 ? body : "(앞선 메시지 " + omitted + "개는 길이 제한으로 생략했습니다.)\n\n" + body;
+        String result=omitted == 0 ? body : "(앞선 메시지 " + omitted + "개는 길이 제한으로 생략했습니다.)\n\n" + body;
+        return result.length()<=budget?result:boundedLine(result,budget);
+    }
+    private static String boundedLine(String value,int limit){
+        if(value.length()<=limit)return value;
+        String marker="\n[Content omitted due to context size; consult original message.]\n";
+        if(limit<=marker.length())return value.substring(0,Math.max(0,limit));
+        int keep=limit-marker.length(),head=(keep*2)/3;
+        return value.substring(0,head)+marker+value.substring(value.length()-(keep-head));
     }
     private static String roster(JSONObject session, String self) {
         List<String> names = new ArrayList<>();

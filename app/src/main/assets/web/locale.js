@@ -12,6 +12,16 @@
     return value.replace(/\{([a-zA-Z]+)\}/g, (token, name) => Object.hasOwn(args, name) ? String(args[name]) : token);
   };
   const providerErrors = {
+    '실행 중인 터미널 명령을 먼저 중지해 주세요.':'Stop the running terminal command first.',
+    '초대한 에이전트의 작업을 중지한 뒤 파일이나 명령을 실행해 주세요.':'Stop the active agent work before changing files or running commands.',
+    '이전 명령이 종료 중입니다. 잠시 후 다시 보내 주세요.':'The previous command is terminating. Try again shortly.',
+    '작업 폴더가 없는 대화입니다. 참가자 설정에서 권한을 \'대화만\'으로 바꿔 주세요.':'This chat has no project folder. Change participant permissions to Chat only.',
+    '이 에이전트에게 허용되지 않은 도구입니다.':'This tool is not permitted for this agent.',
+    '앱의 파일 권한이 읽기 전용입니다.':'The app file permission is read-only.',
+    '승인한 명령이 실행 중입니다. 명령이 끝난 뒤 다음 작업을 요청해 주세요.':'An approved command is running. Wait until it has ended.',
+    '이 작업에 대한 승인이 없거나 작업 차례가 바뀌었습니다.':'Approval is missing or the write slot has changed.',
+    '에이전트 연결이 종료되었습니다.':'The agent connection closed.',
+    '발언이 종료되었습니다.':'The agent turn has ended.',
     'Android 연결 응답 시간이 초과됐습니다.':'Android connection timed out.',
     'Android 연결이 종료되었습니다.':'Android connection closed.',
     'Antigravity 응답 오류':'Antigravity response error.',

@@ -57,3 +57,21 @@ test('peer task dashboard reports independent outcomes and cancels only the curr
  state.agentRun=null;state.busy=false;ui.render();
  panel=d.querySelector('#agent-task-dashboard');assert.equal(panel.querySelector('progress').value,2);assert.equal(panel.querySelector('button'),null);
 });
+
+test('team workflow is chat scoped, consented and locked while busy',async t=>{
+ const dom=new JSDOM(fs.readFileSync(path.join(root,'index.html'),'utf8'),{runScripts:'outside-only'});
+ t.after(()=>dom.window.close());const w=dom.window,d=w.document,calls=[];
+ const state={threadId:'chat-one',agents:[{id:'claude',name:'Claude',mode:'write'}],teamMode:'manual'};
+ let consent=false;w.confirm=()=>consent;
+ w.eval(fs.readFileSync(path.join(root,'agents-ui.js'),'utf8'));
+ const ui=w.MobileCodexAgents.init({getState:()=>state,call:async(action,args)=>{calls.push({action,args});if(action==='chat.team.set')state.teamMode=args.mode;return {};},
+  agentAvatar:()=>d.createElement('span'),getCharacters:()=>({packs:[]}),closeFilePanel:()=>{},usageGauge:()=>d.createElement('div')});
+ d.querySelector('#agents-toggle').click();
+ let control=d.querySelector('#team-routing select');assert.ok(control);
+ control.value='review';control.dispatchEvent(new w.Event('change'));await tick();
+ assert.equal(state.teamMode,'manual');
+ consent=true;control.value='review';control.dispatchEvent(new w.Event('change'));await tick();
+ assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(c=>c.action==='chat.team.set').at(-1))),{action:'chat.team.set',args:{expectedThreadId:'chat-one',mode:'review'}});
+ state.busy=true;ui.render();assert.equal(d.querySelector('#team-routing select').disabled,true);
+ state.busy=false;state.threadId='chat-two';state.teamMode='manual';ui.render();assert.equal(d.querySelector('#team-routing select').value,'manual');
+});

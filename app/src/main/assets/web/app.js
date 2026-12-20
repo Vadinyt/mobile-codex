@@ -3024,7 +3024,7 @@
         lines.push((agent.name || agent.id) + ' · ' + (agent.enabled === false ? 'disabled' : provider?.state || 'unchecked') + ' · ' + (agent.mode || 'chat') + ' · ' + (agent.approvalMode || 'ask'));
       }
       lines.push('Active · ' + (run?.active?.join(', ') || 'none'), 'Queued · ' + (run?.queue?.join(', ') || 'none'));
-      if (state.shellMountFailure) lines.push('Socket mount isolation failed on ' + (state.shellFailureBackend || 'unknown runtime') + '. Native shell remains protected. Use scoped file tools or approve a terminal command separately; do not retry an identical failed shell call.');
+      if (state.shellMountFailure) lines.push('Socket mount isolation failed on ' + (state.shellFailureBackend || 'unknown runtime') + ' (' + (state.shellFailureCount || 1) + ' recorded failures). Native shell remains protected. Use scoped file tools or approve a terminal command separately; do not retry an identical failed shell call.');
       if (task?.source) lines.push(task.source + ' → ' + task.target + ' · ' + task.phase);
       lines.push('GitHub and Drive lookups can be requested through Codex. Each request needs approval. Connector sign-in is verified only by a successful lookup.');
       health.querySelectorAll('p').forEach(p => p.remove());
