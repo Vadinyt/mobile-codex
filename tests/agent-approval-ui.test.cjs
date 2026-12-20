@@ -20,8 +20,8 @@ test('participants show only their actual approval modes and independent running
  d.querySelector('#agents-toggle').click();
  for(const id of ['codex','claude','gemini'])d.querySelector('.agent-card[data-agent='+id+'] .agent-row').click();
  const options=label=>[...d.querySelector('select[aria-label="'+label+'"]').options].map(o=>o.value);
- assert.deepEqual(options('Claude 승인 방식'),['ask','auto-review','allow-all']);
- assert.deepEqual(options('Gemini 승인 방식'),['ask','allow-all']);
+ assert.deepEqual(options('Claude 승인 방식'),['ask','remember-exact','auto-review','allow-all']);
+ assert.deepEqual(options('Gemini 승인 방식'),['ask','remember-exact','allow-all']);
  assert.deepEqual(options('Codex 승인 방식'),['ask','auto-review','allow-all']);
  assert.equal(d.querySelector('[data-agent=claude].agent-card').dataset.status,'working');
  assert.equal(d.querySelector('[data-agent=gemini].agent-card').dataset.status,'waiting');
@@ -30,9 +30,30 @@ test('participants show only their actual approval modes and independent running
  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),{action:'chat.agents.set',args:{agents:[{id:'claude',approvalMode:'auto-review'}]}});
  state.agents[0].approvalMode='auto-review';
  state.agentProviders[0].autoReviewUnavailableModels=['m'];ui.render();
- assert.deepEqual(options('Claude 승인 방식'),['','ask','allow-all']);
+ assert.deepEqual(options('Claude 승인 방식'),['','ask','remember-exact','allow-all']);
  assert.equal(d.querySelector('select[aria-label="Claude 승인 방식"]').value,'');
  assert.equal(state.agents[0].approvalMode,'auto-review','do not silently save a manual fallback');
  state.agents[1].mode='read';ui.render();
  assert.equal(d.querySelector('select[aria-label="Gemini 승인 방식"]').disabled,true);
+});
+
+test('peer task dashboard reports independent outcomes and cancels only the current chat',async t=>{
+ const dom=new JSDOM(fs.readFileSync(path.join(root,'index.html'),'utf8'),{runScripts:'outside-only'});
+ t.after(()=>dom.window.close());const w=dom.window,d=w.document,calls=[];
+ const state={threadId:'chat-one',busy:true,agents:[{id:'claude',name:'Claude',model:'m',mode:'read'},{id:'gemini',name:'Gemini',model:'g',mode:'read'}],
+  agentRun:{active:['gemini'],queue:[],peerTask:{phase:'review',source:'codex',tasks:[
+    {target:'claude',task:'Review UI',status:'completed',result:'<b>Finding</b>'},
+    {target:'gemini',task:'Review tests',status:'running',result:''}]}}};
+ w.eval(fs.readFileSync(path.join(root,'agents-ui.js'),'utf8'));
+ const ui=w.MobileCodexAgents.init({getState:()=>state,call:async(action,args)=>{calls.push({action,args});return {};},
+  agentAvatar:(id,name)=>{const a=d.createElement('span');a.textContent=name;return a;},getCharacters:()=>({packs:[]}),closeFilePanel:()=>{},usageGauge:()=>d.createElement('div')});
+ d.querySelector('#agents-toggle').click();
+ let panel=d.querySelector('#agent-task-dashboard');
+ assert.equal(panel.querySelector('progress').value,1);assert.equal(panel.querySelector('progress').max,2);
+ assert.match(panel.textContent,/Finding/);assert.equal(panel.querySelector('b'),null);
+ panel.querySelector('button').click();await tick();
+ assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),{action:'chat.stop',args:{expectedThreadId:'chat-one'}});
+ state.lastPeerTask={...state.agentRun.peerTask,phase:'cancelled',tasks:[state.agentRun.peerTask.tasks[0],{target:'gemini',task:'Review tests',status:'cancelled'}]};
+ state.agentRun=null;state.busy=false;ui.render();
+ panel=d.querySelector('#agent-task-dashboard');assert.equal(panel.querySelector('progress').value,2);assert.equal(panel.querySelector('button'),null);
 });

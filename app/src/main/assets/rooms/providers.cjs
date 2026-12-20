@@ -139,7 +139,7 @@ class CliProvider {
     if(this.cap.state!=='ready')throw new Error(this.cap.reason||'공급자 설치와 로그인을 확인해 주세요.');
     choice(member,this.cap);
     const approval=member.approvalMode||'ask';
-    if(!['ask','allow-all','auto-review'].includes(approval))throw new Error('지원하지 않는 승인 방식입니다.');
+    if(!['ask','allow-all','auto-review','remember-exact'].includes(approval))throw new Error('지원하지 않는 승인 방식입니다.');
     if(approval==='auto-review'&&(this.id!=='claude'||!this.cap.nativeAutoReview||this.cap.autoReviewUnavailableModels?.includes(member.model)))
       throw new Error('이 CLI 또는 모델에서 자동 검토를 사용할 수 없습니다. 참가자 승인 방식을 다시 선택해 주세요.');
   }

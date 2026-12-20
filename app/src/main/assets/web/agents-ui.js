@@ -28,7 +28,7 @@
       if (check) return 'CLI status check failed (exit '+check[1]+'). Install or enable Linux tools.';
       const prefix = '상태를 다시 확인하지 못해 마지막 연결 상태를 표시합니다. ';
       if (reason.startsWith(prefix)) return 'Could not refresh; showing the previous connection status. '+providerReason(reason.slice(prefix.length));
-      return t(reason);
+      return window.MobileCodexLocale?.providerError?.(reason) || t(reason);
     }
     function permissionHelp(mode, selected) {
       if (mode === 'chat' && selected) return korean() ? '첨부 파일만 읽을 수 있습니다. 작업 폴더에 접근하려면 프로젝트 읽기를 선택하세요.' : 'Chat only: attachments are available, but project files are not. Select Read project to share the folder.';
@@ -163,7 +163,7 @@
       const effort = select(effortOptions(values, agent.provider === 'agy' ? '모델별 설정에 포함' : chosen?.effortSupported === false ? '추론 강도 조절 미지원' : '추론 설정 정보 없음'), agent.effort, agent.name + ' ' + t('추론'));
       effort.disabled = !values.length;
       const mode = select((agent.id==='local'?MODES.slice(0,1):MODES).map(m => ({id:m.id, label:t(m.label)})), agent.mode || 'chat', agent.name + ' ' + t('권한'));
-      const approvalOptions = [{id:'ask', label:t('승인 받기')}];
+      const approvalOptions = [{id:'ask', label:t('승인 받기')}, {id:'remember-exact',label:korean()?'동일한 파일 승인 기억':'Remember identical file approvals'}];
       if (agent.provider === 'claude' && info.state === 'ready' && info.nativeAutoReview && !info.autoReviewUnavailableModels?.includes(agent.model))
         approvalOptions.push({id:'auto-review', label:t('자동 검토')});
       approvalOptions.push({id:'allow-all', label:t('모두 허용')});
@@ -188,6 +188,11 @@
         box.append(field(t('추론'),effort),field(t('권한'),mode),field(t('승인 방식'),approval));
         const help=permissionHelp(agent.mode || 'chat',getState().workspace?.selected);
         if(help)box.append(el('small',help,'muted'));
+        if(agent.mode==='write' && approvalValue==='remember-exact') {
+          box.append(el('small',korean()?'동일한 파일 작업만 7일간 기억합니다. 터미널, 삭제, 외부 접근은 포함하지 않습니다.':'Remembers only identical file operations for 7 days in this chat. No terminal, deletion or external access grants.','muted'));
+          const revoke=btn(korean()?'저장된 승인 해제':'Revoke remembered approvals',()=>call('chat.agents.clearApprovals',{expectedThreadId:getState().threadId}).then(()=>toast(korean()?'저장된 승인 해제됨':'Remembered approvals revoked')));
+          revoke.disabled=!!getState().busy||!getState().threadId;box.append(revoke);
+        }
       }
       else box.append(el('small',t('로컬 모델은 대화 전용입니다.'),'muted'));
       box.append(field(t('캐릭터'),character));
@@ -213,19 +218,48 @@
       target.replaceChildren(avatar('codex',getState().codexName||'Codex'), ...agents().map(a => avatar(a.id, a.name, a.character)));
       $('agents-toggle').classList.toggle('grouped', agents().length > 0);
     }
+    function taskDashboard(state) {
+      const current=state.agentRun?.peerTask;
+      const task=current?.phase!=='idle'&&current?.source?current:state.lastPeerTask;
+      if(!task?.source)return null;
+      const panel=el('section',null,'agent-task-dashboard agent-settings');
+      panel.id='agent-task-dashboard';
+      const name=id=>id==='codex'?(state.codexName||'Codex'):agents().find(a=>a.id===id)?.name||id;
+      const labels={approval:['Awaiting approval','승인 대기'],queued:['Queued','차례 대기'],running:['Running','실행 중'],review:['Reviewing','검토 중'],return:['Synthesizing','종합 중'],done:['Finished','완료'],completed:['Turn completed','응답 완료'],failed:['Failed','실패'],declined:['Declined','거절'],interrupted:['Interrupted','중단'],cancelled:['Cancelled','취소됨']};
+      const status=value=>labels[value]?.[korean()?1:0]||value;
+      panel.append(el('strong',korean()?'동료 작업':'Peer tasks'),el('small',name(task.source)+' · '+status(task.phase),'muted'));
+      const rows=task.tasks||[];
+      const finished=rows.filter(r=>['completed','failed','interrupted','cancelled','declined'].includes(r.status)).length;
+      if(rows.length){
+        const progress=el('progress');progress.max=rows.length;progress.value=finished;progress.setAttribute('aria-label',korean()?'동료 응답 진행률':'Peer response progress');
+        panel.append(progress,el('small',finished+' / '+rows.length+' '+(korean()?'응답 종료':'reviews ended'),'muted'));
+      }
+      for(const row of rows){
+        const section=el('details',null,'agent-invocation-row');section.dataset.peer=row.target;
+        section.open=[...document.querySelectorAll('#agent-task-dashboard details[data-peer]')].some(previous=>previous.dataset.peer===row.target&&previous.open);
+        section.append(el('summary',name(row.target)+' · '+status(row.status)),el('p',row.task,'muted'));
+        if(row.result)section.append(el('p',row.result));
+        panel.append(section);
+      }
+      if(task.synthesis){const details=el('details');details.append(el('summary',korean()?'최종 답변':'Synthesis'),el('p',task.synthesis));panel.append(details);}
+      if(current===task&&state.busy&&!['done','declined','failed','cancelled'].includes(task.phase))
+        panel.append(btn(korean()?'그룹 중지':'Cancel group',()=>call('chat.stop',{expectedThreadId:state.threadId})));
+      return panel;
+    }
     function renderPanel() {
       renderAvatars();
       const panel = $('agents-panel'); if (!panel || panel.hidden) return;
       const state = getState(); renderInvocationHistory();
       if(clockState!==state){clockState=state;clockReceivedAt=performance.now();}
-      const signature = JSON.stringify([state.threadId, state.agents, state.agentRun, !!state.codexClock,state.localModels,state.codexName, getCharacters()?.packs, getCharacters()?.selectedPackId, state.approvalMode, state.busy, catalog, state.models?.length, $('model').value, $('effort').value, [...expanded], window.MobileCodexLocale?.language?.()]);
+      const signature = JSON.stringify([state.threadId, state.agents, state.agentRun, state.lastPeerTask, !!state.codexClock,state.localModels,state.codexName, getCharacters()?.packs, getCharacters()?.selectedPackId, state.approvalMode, state.busy, catalog, state.models?.length, $('model').value, $('effort').value, [...expanded], window.MobileCodexLocale?.language?.()]);
       // Never rebuild a select the user is operating.
       if (signature === panelSignature || (panel.contains(document.activeElement) && document.activeElement.tagName === 'SELECT')) { updateClocks(); return; }
       panelSignature = signature;
       const modelName = id => (state.models || []).find(m => (m.model || m.id) === id)?.displayName || id;
       const list = [card('codex', state.codexName||'Codex', modelName($('model').value), codexSettings)];
       for (const agent of agents()) list.push(card(agent.id, agent.name, (agent.id==='local'?cap(agent.id).models?.find(m=>m.id===agent.model)?.label||t('등록된 로컬 모델을 찾을 수 없습니다.'):agent.model) || t(PROVIDER_STATE[cap(agent.id).state] || '확인 전'), () => agentSettings(agent), agent.character));
-      $('agents-list').replaceChildren(...list); updateClocks();
+      const dashboard=taskDashboard(state);
+      $('agents-list').replaceChildren(...(dashboard?[dashboard,...list]:list)); updateClocks();
       $('agents-invite').disabled = inviteAgents().every(a => agents().some(x => x.id === a.id));
     }
     function setPanelOpen(open) {
@@ -454,7 +488,7 @@
     mergeProviders(getState().agentProviders);
 
     function event(name, data) {
-      if (name === 'agents.error') toast(data.message);
+      if (name === 'agents.error') toast(providerReason(data.message));
       if (name === 'agents.providers') mergeProviders(data.providers);
       if (name === 'agents.setup' && providerIds.includes(data.provider)) {
         const progress = setupState(data.provider);
@@ -471,7 +505,7 @@
             const link = agyOAuthLink(data.url);
             if (link) progress.loginLink = link;
           }
-        } else progress.text = (progress.text + (data.text || (data.kind === 'exit' ? '\n' + t('종료 코드: ') + data.code : ''))).slice(-24000);
+        } else progress.text = (progress.text + ((['started','error'].includes(data.kind) ? providerReason(data.text) : data.text) || (data.kind === 'exit' ? '\n' + t('종료 코드: ') + data.code : ''))).slice(-24000);
         renderAccounts(); if (setupView?.id === data.provider) drawSetup();
       }
     }

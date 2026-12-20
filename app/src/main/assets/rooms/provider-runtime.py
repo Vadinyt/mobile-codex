@@ -234,7 +234,7 @@ def claude_models(binary, env, timeout=45):
 
 def arguments(provider, binary, config):
     approval = config.get('approvalMode', 'ask')
-    if approval not in ('ask', 'allow-all', 'auto-review') or (approval == 'auto-review' and provider != 'claude'):
+    if approval not in ('ask', 'allow-all', 'auto-review', 'remember-exact') or (approval == 'auto-review' and provider != 'claude'):
         raise ValueError('이 공급자가 지원하지 않는 승인 방식입니다.')
     for key in ('model', 'effort', 'sessionId'):
         if config.get(key) and not SAFE.fullmatch(config[key]):

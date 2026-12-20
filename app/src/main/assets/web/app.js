@@ -1410,7 +1410,7 @@
           if (grouped || standaloneCodex) el.prepend(agentSpeaker(m));
           else if (Number.isFinite(m.workMs)) el.append(node('small',t(m.workClock==='elapsed'?'경과 시간 {time}':'작업 시간 {time}',{time:formatWorkClock(m.workMs)}),'agent-work-time'));
           if (m.agent && m.status === 'streaming' && !m.text) el.append(node('p', t('응답 중…'), 'agent-pending'));
-          if (m.agent && ['error','interrupted'].includes(m.status)) el.append(node('p', m.status === 'interrupted' ? t('중단된 응답입니다.') + (m.error ? ' ' + m.error : '') : (m.error || t('답하지 못했습니다.')), 'message-transport-status'));
+          if (m.agent && ['error','interrupted'].includes(m.status)) el.append(node('p', m.status === 'interrupted' ? t('중단된 응답입니다.') + (m.error ? ' ' + (L.providerError?.(m.error)||m.error) : '') : (L.providerError?.(m.error)||m.error || t('답하지 못했습니다.')), 'message-transport-status'));
           if (m.images?.length) el.append(imageGallery(m.images, m.id));
           if (m.imageStatus === 'generating') el.append(node('p', t('이미지 생성 중…'), 'image-placeholder'));
           if (m.imageError) el.append(node('p', m.imageError, 'image-error'));
@@ -3015,6 +3015,7 @@
       const lines = [
         'Codex · ' + (C.isLoggedIn(state.account) ? 'signed in' : 'sign-in unverified') + ' · ' + (state.permissions || 'permissions unknown'),
         'Linux · ' + (state.linux?.enabled ? 'enabled' : 'disabled') + ' · Terminal commands require separate approval',
+        'Codex runtime · ' + (state.codexRuntimeBackend || 'unknown'),
         'Project · ' + (state.workspace?.name || state.cwd || 'default'),
         'MCP servers reported by Codex · ' + (results[2]?.status === 'fulfilled' ? (results[2].value.data || []).length : 'unknown')
       ];
@@ -3023,7 +3024,7 @@
         lines.push((agent.name || agent.id) + ' · ' + (agent.enabled === false ? 'disabled' : provider?.state || 'unchecked') + ' · ' + (agent.mode || 'chat') + ' · ' + (agent.approvalMode || 'ask'));
       }
       lines.push('Active · ' + (run?.active?.join(', ') || 'none'), 'Queued · ' + (run?.queue?.join(', ') || 'none'));
-      if (state.shellMountFailure) lines.push('Codex shell could not isolate the app-server socket. Use scoped file tools or approve a Linux terminal command separately.');
+      if (state.shellMountFailure) lines.push('Socket mount isolation failed on ' + (state.shellFailureBackend || 'unknown runtime') + '. Native shell remains protected. Use scoped file tools or approve a terminal command separately; do not retry an identical failed shell call.');
       if (task?.source) lines.push(task.source + ' → ' + task.target + ' · ' + task.phase);
       lines.push('GitHub and Drive lookups can be requested through Codex. Each request needs approval. Connector sign-in is verified only by a successful lookup.');
       health.querySelectorAll('p').forEach(p => p.remove());
@@ -3171,7 +3172,7 @@
     if (name === 'reports.available') { reportsUi?.available(data); return; }
     if (name.startsWith('live.')) { liveUi?.event(name, data); return; }
     if (name.startsWith('agents.')) { agentUi?.event(name, data); return; }
-    if (name === 'response') { const p = pending.get(data.id); if (p) { clearTimeout(p.timer); pending.delete(data.id); data.error ? p.reject(new Error(data.error)) : p.resolve(data.result || {}); } return; }
+    if (name === 'response') { const p = pending.get(data.id); if (p) { clearTimeout(p.timer); pending.delete(data.id); data.error ? p.reject(new Error(L.providerError?.(data.error) || data.error)) : p.resolve(data.result || {}); } return; }
     if (name === 'state') render(data);
     else if (name === 'error') { if (!data.threadId || data.threadId === state.threadId) toast(data.message); }
     else if (name === 'notice') toast(data.message);

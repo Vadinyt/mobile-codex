@@ -426,7 +426,7 @@ public final class Engine {
             "savedMessageIds", savedMessageIds(),
             "messageHistory", messageHistory(active == null ? null : active.optJSONArray("messages"), snapshotMessageStart()),
             "fastMode", active != null && active.optBoolean("fastMode"),
-            "shellMountFailure", active != null && active.optBoolean("shellMountFailure"), "agents", agentsView(), "agentProviders", uiJsonCopy(agentProviders), "agentRun", agentRunView(),
+            "shellMountFailure", active != null && active.optBoolean("shellMountFailure"), "shellFailureBackend", active == null ? "" : active.optString("shellFailureBackend"), "codexRuntimeBackend", ready ? (processRelease == null ? "bundled-android" : "official-linux") : "disconnected", "agents", agentsView(), "agentProviders", uiJsonCopy(agentProviders), "agentRun", agentRunView(), "lastPeerTask", active == null ? JSONObject.NULL : uiJsonCopy(active.opt("lastPeerTask")),
             "providerDefaults", providerSettings.defaults(), "replyLanguage", providerSettings.replyLanguage(), "localModels", providerSettings.localProfiles(), "widgetsEnabled", providerSettings.widgets(), "quotaDelegation",providerSettings.delegation(),
             "codexName", active==null?providerSettings.preference("codex").optString("name","Codex"):active.optString("codexName","Codex"),
             "codexAlias", active==null?providerSettings.preference("codex").optString("alias"):active.optString("codexAlias"),
@@ -1241,8 +1241,8 @@ public final class Engine {
                         publish(); reply.complete(linux.status(), null);
                     }
                     case "runtime.stop" -> { autoRestorePaused = true; linux.cancel(); stopNow(); reply.complete(snapshot(), null); }
-                    case "auth.login" -> reply.complete(beginLogin(false), null);
-                    case "auth.add" -> reply.complete(beginLogin(true), null);
+                    case "auth.login" -> { clearRememberedApprovals(); reply.complete(beginLogin(false), null); }
+                    case "auth.add" -> { clearRememberedApprovals(); reply.complete(beginLogin(true), null); }
                     case "auth.cancel" -> {
                         Long began = loginStartFor(args);
                         JSONObject result;
@@ -1255,10 +1255,10 @@ public final class Engine {
                         }
                         reply.complete(result, null);
                     }
-                    case "auth.switch" -> { switchAccount(args.getString("key")); reply.complete(snapshot(), null); }
+                    case "auth.switch" -> { clearRememberedApprovals(); switchAccount(args.getString("key")); reply.complete(snapshot(), null); }
                     case "auth.remove" -> { accountProfiles.delete(args.getString("key")); publish(); reply.complete(snapshot(), null); }
                     case "auth.logout" -> {
-                        ensureEngineIdle(); start(); call("account/logout", new JSONObject());
+                        ensureEngineIdle(); clearRememberedApprovals(); start(); call("account/logout", new JSONObject());
                         pendingLogin = null;
                         accountProfiles.removeActiveProfile();
                         account = new JSONObject(); rateLimits = new JSONObject(); authState = "signed_out"; authError = "";
@@ -1268,7 +1268,7 @@ public final class Engine {
                         ensureEngineIdle();
                         String mode = args.getString("mode");
                         if (!Set.of("read-only", "workspace-write", "danger-full-access").contains(mode)) throw new IOException(t("잘못된 권한 모드입니다."));
-                        permissionMode = mode;
+                        clearRememberedApprovals(); permissionMode = mode;
                         context.getSharedPreferences("settings", 0).edit().putString("permissions", mode).apply();
                         if (active != null && ready) resumeRemote(true);
                         publish(); reply.complete(obj("ok", true), null);
@@ -1490,6 +1490,11 @@ public final class Engine {
                     }
                     case "chat.resume" -> { resume(args.getString("id")); draftAgents = new JSONArray(); reply.complete(snapshot(), null); }
                     case "chat.agents.set" -> { setAgents(args.optJSONArray("agents")); reply.complete(snapshot(), null); }
+                    case "chat.agents.clearApprovals" -> {
+                        requireChatScope(args); ensureEngineIdle();
+                        if(active!=null)active.remove(RememberedFileApproval.KEY);
+                        persist();publish();reply.complete(snapshot(),null);
+                    }
                     case "chat.rename" -> { renameSession(args.getString("id"), args.getString("title")); publish(); reply.complete(snapshot(), null); }
                     case "chat.fork" -> { forkChat(args); reply.complete(snapshot(),null); }
                     case "chat.delete" -> {
@@ -1499,6 +1504,7 @@ public final class Engine {
                         reply.complete(result, null);
                     }
                     case "chat.stop" -> {
+                        requireChatScope(args);
                         if (pendingConsultation != null && pendingConsultation.localThread.equals(threadId))
                             finishConsultation(pendingConsultation, "cancelled", t("사용자가 Pro 문의를 취소했습니다."), null);
                         consultGrants.remove(threadId);
@@ -2036,7 +2042,7 @@ public final class Engine {
             + (model == null || model.isBlank() ? "not available from the runtime" : model)
             + ". When the user asks which model you are, report that exact requested model id."
             + projectHints() + linuxInstructions(linux.status(), processRelease != null)
-            + " In group chats use mobile_delegate for requested peer tasks, including independent screenshot reviews. The recipient must be an enabled participant. Finish your reply after acceptance. Never repeat a declined task by mention. Prefer mobile_list/mobile_read/mobile_search for project inspection: these scoped read-only operations need no individual terminal approval. Once the normal shell fails with a bubblewrap or socket mount isolation error, do not retry it repeatedly in this conversation. If available, call mobile_terminal_exec directly for necessary Linux commands; the app displays the approval dialog. It requires separate approval for every command outside the sandbox. Never use it to bypass a denied approval. In older conversations that lack the tool, ask the user to start a new chat."
+            + " In group chats use mobile_delegate for requested peer tasks, including independent screenshot reviews. Use target/task for one enabled peer, or tasks for two distinct enabled peers working in parallel. Finish your reply after acceptance. Inspect available tool schemas before using connectors and correct a schema error once. Never repeat a declined task by mention. Prefer mobile_list/mobile_read/mobile_search for project inspection: these scoped read-only operations need no individual terminal approval. Once the normal shell fails with a bubblewrap or socket mount isolation error, do not retry it repeatedly in this conversation. If available, call mobile_terminal_exec directly for necessary Linux commands; the app displays the approval dialog. It requires separate approval for every command outside the sandbox. Never use it to bypass a denied approval. In older conversations that lack the tool, ask the user to start a new chat."
             + ChatIconInstructions.forEnabled(chatIconsEnabled) + WidgetInstructions.forEnabled(providerSettings.widgets()) + providerSettings.replyLanguageInstruction();
     }
     static String linuxInstructions(JSONObject state, boolean officialLinuxRuntime) {
@@ -3334,9 +3340,11 @@ public final class Engine {
                 JSONObject item = p.optJSONObject("item");
                 boolean completed = method.equals("item/completed");
                 if (completed && item != null && "commandExecution".equals(item.optString("type"))) {
-                    if (item.optString("aggregatedOutput").contains("cannot establish app-server socket mount isolation"))
+                    if (item.optString("aggregatedOutput").contains("cannot establish app-server socket mount isolation")) {
                         target.put("shellMountFailure", true);
-                    else if (item.optInt("exitCode", -1) == 0) target.remove("shellMountFailure");
+                        target.put("shellFailureBackend",processRelease == null ? "bundled-android" : "official-linux");
+                        android.util.Log.w("MobileCodexTools","App-server socket mount isolation failed; backend="+target.optString("shellFailureBackend"));
+                    } else if (item.optInt("exitCode", -1) == 0) { target.remove("shellMountFailure"); target.remove("shellFailureBackend"); }
                 }
                 trackLiveShell(remoteEventThreadId, p.optString("turnId"), item, completed);
                 GroupRun quotaRun=group;
@@ -4096,6 +4104,7 @@ public final class Engine {
     private void agentBridgeEvent(String name, JSONObject data) {
         reconcileService();
         if (name.equals("agents.event")) { io.execute(() -> agentRunEvent(data)); return; }
+        if (name.equals("agents.setup") && "started".equals(data.optString("kind"))) io.execute(this::clearRememberedApprovals);
         if (name.equals("agents.providers")) io.execute(() -> { mergeAgentProviders(data.optJSONArray("providers")); publish(); });
         event(name, data);
     }
@@ -4210,7 +4219,7 @@ public final class Engine {
             if (!mode.isEmpty() && !AgentGroup.MODES.contains(mode)) throw new IOException(t("잘못된 권한입니다."));
             String approval = change.optString("approvalMode", "ask");
             if(id.equals("local")&&!approval.equals("ask"))throw new IOException(t("로컬 모델은 대화 전용입니다."));
-            if (!Set.of("ask", "allow-all", "auto-review").contains(approval) || ("auto-review".equals(approval) && !id.equals("claude")))
+            if (!Set.of("ask", "allow-all", "auto-review", RememberedFileApproval.POLICY).contains(approval) || ("auto-review".equals(approval) && !id.equals("claude")))
                 throw new IOException(t("이 에이전트가 지원하지 않는 승인 방식입니다."));
             JSONObject agent = null;
             for (int j = 0; j < next.length(); j++) if (next.getJSONObject(j).optString("id").equals(id)) agent = next.getJSONObject(j);
@@ -4237,6 +4246,7 @@ public final class Engine {
         AgentGroup.validateAliases(obj("agents",next,"codexAlias",owner==null?providerSettings.preference("codex").optString("alias"):owner.optString("codexAlias")));
         if (owner == null) { draftAgents = next; publish(); return; }
         owner.put("agents", next);
+        owner.remove(RememberedFileApproval.KEY); // configuration changes revoke all exact approvals
         // Codex already answered everything before the first invitation.
         JSONArray messages = owner.optJSONArray("messages");
         if (firstInvite && owner.optString("codexCursorId").isBlank() && messages != null && messages.length() > 0)
@@ -4259,7 +4269,7 @@ public final class Engine {
         codexQuotaObservedAt=System.currentTimeMillis();codexQuotaAccount=accountProfiles.activeKey();
     }
     private static int quotaApproval(String value){
-        return switch(value){case "ask"->0;case "auto-review"->1;case "allow-all"->2;default->3;};
+        return switch(value){case "ask", "remember-exact"->0;case "auto-review"->1;case "allow-all"->2;default->3;};
     }
     private int quotaAccess(JSONObject member,String id){
         if(AgentGroup.CODEX.equals(id))return switch(permissionMode){case "read-only"->1;case "workspace-write"->2;default->3;};
@@ -4384,6 +4394,7 @@ public final class Engine {
             run.delegationUsed || run.pendingHandoff != null || pendingApproval != null)
             throw new IOException("Requires a live local group turn with no pending approval or quota handoff.");
         PeerTask.Request request = run.peer.validate(source, args, AgentGroup.participants(owner));
+        owner.remove("lastPeerTask");
         String accountKey = accountProfiles.activeKey();
         String key = documents.key();
         Approval approval = new Approval("Share task: " + source + " → " + request.target(),
@@ -4402,13 +4413,13 @@ public final class Engine {
                 if (!valid || error != null || !Boolean.TRUE.equals(yes) || group != run || run.cancelled ||
                     active != owner || !run.local.equals(threadId) || !live.getAsBoolean() ||
                     !java.util.Objects.equals(accountKey,accountProfiles.activeKey()) || !key.equals(documents.key()) ||
-                    run.delegationUsed || run.pendingHandoff != null || !AgentGroup.participants(owner).contains(request.target()))
+                    run.delegationUsed || run.pendingHandoff != null || !AgentGroup.participants(owner).containsAll(request.targets()))
                     throw new IOException("Task declined, expired or no longer active.");
                 run.peer.accept(request);
                 run.quotaAccount = accountKey;
                 run.quotaEnabled = false;
-                reply.complete(obj("status","accepted","target",request.target(),"next","Finish this reply. The app will run the task and return the result in a new turn."), null);
-            } catch (Exception e) { reply.complete(null,e); }
+                reply.complete(obj("status","accepted","target",request.target(),"targets",new JSONArray(request.targets()),"next","Finish this reply. The app will run the task and return the result in a new turn."), null);
+            } catch (Exception e) { run.peer.declined(); reply.complete(null,e); }
             finally { drainAgentConsents(); persist(); publish(); }
         }, io);
         taskNotification("approval", t("승인 필요"), approval.title, run.local, approval.id);
@@ -4417,7 +4428,7 @@ public final class Engine {
     }
     private void queueFollowUps(GroupRun run, JSONObject session, String text, String self) {
         if (run.peer.attempted) {
-            run.peer.completed(self);
+            run.peer.completed(self,"completed",text);
             return;
         }
         // Coalesce only pending calls; a new completed reply can call the same peer again.
@@ -4436,7 +4447,7 @@ public final class Engine {
     private void codexAnswered(GroupRun run, JSONObject session, boolean stopped,boolean handedOff) {
         if (group != run) return;
         run.codexRunning = false;
-        if(stopped&&!handedOff)run.failed=true;
+        if(stopped&&!handedOff){run.failed=true;run.peer.completed(AgentGroup.CODEX,"failed","Codex turn stopped or failed.");}
         try {
             if (!stopped) {
                 JSONArray messages = session.getJSONArray("messages");
@@ -4473,10 +4484,9 @@ public final class Engine {
             }
             run.queue.clear();
             run.queueCallers.clear();
-            String next = run.peer.advance();
-            if (next != null) {
+            for (String next : run.peer.advanceBatch()) {
                 run.queue.add(next);
-                run.queueCallers.put(next, Set.of(next.equals(run.peer.request.target()) ? run.peer.request.source() : run.peer.request.target()));
+                run.queueCallers.put(next, run.peer.request.targets().contains(next) ? Set.of(run.peer.request.source()) : Set.copyOf(run.peer.request.targets()));
             }
         }
         run.initialDispatch = false;
@@ -4499,11 +4509,12 @@ public final class Engine {
             } else {
                 JSONObject member = AgentGroup.member(owner, next);
                 if (member != null) startAgent(run, owner, member, callers);
+                else run.peer.completed(next,"failed","Participant unavailable.");
             }
         }
         updateGroupCurrent(run);
         if (!run.codexRunning && run.active.isEmpty()) {
-            if (run.queue.isEmpty()) finishGroup(run);
+            if (run.queue.isEmpty() && !run.peer.readyToAdvance()) finishGroup(run);
             else advanceGroup(run);
         } else { persist(); publish(); }
     }
@@ -4522,7 +4533,7 @@ public final class Engine {
                 active.put("codexThreadId", remote); serverThreadId = remote;
             } else resumeRemote(false, model);
             JSONArray messages = active.getJSONArray("messages");
-            String context = AgentGroup.codexContext(active, run.context, run.context.length(), Set.of()) + "\n\n다른 참가자가 Codex를 호출했습니다. 위 대화에 이어서 답하세요.";
+            String context = AgentGroup.codexContext(active, run.context, run.context.length(), Set.of()) + "\n\nAnother participant called Codex. Continue from the conversation above.";
             JSONArray initial=run.initialCodexInput;run.initialCodexInput=null;
             JSONArray turnInput = initial;
             if (turnInput == null) {
@@ -4548,6 +4559,7 @@ public final class Engine {
             if(cause instanceof DiagnosticFailure.RpcFailure&&QuotaDelegation.quotaError(cause.getMessage(),null)&&
                     !run.codexSideEffectsPossible&&!runningTurns.containsKey(run.local)&&tryCompletedHandoff(run,session,AgentGroup.CODEX,"",false,true,false,true,""))return;
             run.failed=true;
+            run.peer.completed(AgentGroup.CODEX,"failed","Codex could not start the turn.");
             error("chat.send", obj("threadId", run.local, "message", t("Codex가 이어서 답하지 못했습니다: ") + cause.getMessage()), e);
         }
     }
@@ -4611,6 +4623,7 @@ public final class Engine {
         } catch (Exception e) {
             try { owner.getJSONArray("messages").put(message); message.put("status", "error").put("error", unwrap(e).getMessage()); } catch (Exception ignored) {}
             run.failed=true;
+            run.peer.completed(id,"failed","Provider could not start.");
             endAgentTurn(run, turn);
         }
     }
@@ -4652,7 +4665,7 @@ public final class Engine {
                     appendAgentMessage(owner, turn); endAgentTurn(run, turn);
                     boolean handed=tryCompletedHandoff(run,owner,turn.id,turn.runId,interrupted,
                         !interrupted&&QuotaDelegation.quotaError(data.optString("message"),null),turn.sideEffectsPossible,confirmed,message.optString("text"));
-                    if(!handed)run.failed=true;
+                    if(!handed){run.failed=true;run.peer.completed(turn.id,interrupted?"interrupted":"failed","Provider turn did not complete.");}
                     persist(); publish(); advanceGroup(run);
                 }
                 default -> {}
@@ -4669,8 +4682,15 @@ public final class Engine {
         if (activeAgentConsent != null && activeAgentConsent.turn == turn && agentApproval != null) agentApproval.decision.complete(false);
         updateGroupCurrent(run); drainAgentConsents();
     }
+    private void savePeerTask(GroupRun run, String reason) {
+        if (!run.peer.attempted) return;
+        run.peer.finish(reason);
+        JSONObject owner=session(run.local);
+        if(owner!=null)try{owner.put("lastPeerTask",run.peer.status());}catch(Exception ignored){}
+    }
     private void finishGroup(GroupRun run) {
         if (group != run) return;
+        savePeerTask(run,"failed");
         group = null; drainAgentConsents();
         if(run.failed)armedChatQueues.remove(run.local);
         syncCurrentTurn(); persist(); publish(); stopServiceIfIdle();
@@ -4694,6 +4714,7 @@ public final class Engine {
             try { turn.message.put("status", "interrupted"); } catch (Exception ignored) {}
             endAgentTurn(run, turn);
         }
+        savePeerTask(run,"cancelled");
         if (group == run) group = null;
         drainAgentConsents(); syncCurrentTurn(); persist(); publish();
     }
@@ -4725,7 +4746,20 @@ public final class Engine {
         if (!validConsent(request) || agentConsents.size() >= 32) { reply.complete(obj("allow", false), null); return; }
         agentConsents.add(request); turn.setStatus("waiting"); drainAgentConsents(); publish();
     }
-    private void grantConsent(AgentConsent request, boolean allowed) {
+    private void clearRememberedApprovals(){
+        for(int i=0;i<sessions.length();i++){JSONObject owner=sessions.optJSONObject(i);if(owner!=null)owner.remove(RememberedFileApproval.KEY);}
+        persist();
+    }
+    private String rememberedFingerprint(AgentConsent request) {
+        JSONObject lease=roomLeases.get(request.turn.runId),owner=session(request.group.local);
+        if(lease==null||owner==null||owner!=active||!threadId.equals(request.group.local)||
+            delegatedPolicy!=null||request.group.delegationUsed||request.group.pendingHandoff!=null||owner.optBoolean("signedHostTask")||
+            !java.util.Objects.equals(documents.key(),lease.optString("projectKey"))||
+            !RememberedFileApproval.POLICY.equals(lease.optString("approvalMode")))return "";
+        return RememberedFileApproval.fingerprint(request.group.local,lease.optString("projectKey"),
+            accountProfiles.activeKey(),permissionMode,AgentGroup.member(owner,request.turn.id),request.params);
+    }
+    private boolean grantConsent(AgentConsent request, boolean allowed) {
         boolean grant = allowed && validConsent(request) && canWrite(request);
         if (grant) {
             request.group.writer = request.turn.runId; request.turn.setStatus("working"); request.turn.sideEffectsPossible=true;
@@ -4738,9 +4772,10 @@ public final class Engine {
                     single.put("terminalLinux", request.params.getBoolean("_terminalLinux"));
                 }
                 lease.put("grant", single);
-            } catch (Exception ignored) { lease.remove("grant"); }
+            } catch (Exception ignored) { lease.remove("grant"); grant=false; }
         } else request.turn.setStatus("responding");
         request.reply.complete(obj("allow", grant), null);
+        return grant;
     }
     private void drainAgentConsents() {
         if (pendingApproval != null && !pendingApproval.decision.isDone()) return;
@@ -4753,6 +4788,10 @@ public final class Engine {
             JSONObject lease = roomLeases.get(request.turn.runId);
             String policy = lease.optString("approvalMode", "ask");
             boolean shell = "mobile_exec".equals(request.params.optString("title"));
+            String fingerprint=rememberedFingerprint(request);
+            if(RememberedFileApproval.contains(session(request.group.local),fingerprint,System.currentTimeMillis())){
+                grantConsent(request,true);continue;
+            }
             if (!shell && ("allow-all".equals(policy) || ("auto-review".equals(policy) && "claude".equals(request.turn.id)))) {
                 grantConsent(request, true); continue;
             }
@@ -4772,7 +4811,8 @@ public final class Engine {
                 } catch (Exception invalid) { grantConsent(request, false); continue; }
             }
             Approval approval = new Approval(AgentGroup.name(request.turn.id) + " · " + request.params.optString("title"),
-                !shell && detail.length() > 12000 ? detail.substring(0, 12000) + "\n…" : detail);
+                (!fingerprint.isBlank() ? "Approve and remember this exact file operation in this chat for 7 days? You can revoke saved approvals in Participants. No shell, delete or external access is granted.\n\n" : "") +
+                (!shell && detail.length() > 12000 ? detail.substring(0, 12000) + "\n…" : detail));
             pendingApproval = approval; agentApproval = approval; activeAgentConsent = request; request.turn.setStatus("approval");
             try { JSONObject owner = session(request.group.local); if (owner != null) owner.put("approvalPending", true); } catch (Exception ignored) {}
             ScheduledFuture<?> timeout = approvalTimer.schedule(() -> approval.decision.complete(false), 3, TimeUnit.MINUTES);
@@ -4781,7 +4821,10 @@ public final class Engine {
                 if (pendingApproval == approval) pendingApproval = null;
                 if (agentApproval == approval) { agentApproval = null; activeAgentConsent = null; }
                 try { JSONObject owner = session(request.group.local); if (owner != null) owner.put("approvalPending", false); } catch (Exception ignored) {}
-                grantConsent(request, error == null && Boolean.TRUE.equals(approved));
+                boolean granted=grantConsent(request, error == null && Boolean.TRUE.equals(approved));
+                if(granted&&!fingerprint.isBlank()&&fingerprint.equals(rememberedFingerprint(request)))try{
+                    RememberedFileApproval.remember(session(request.group.local),fingerprint,System.currentTimeMillis());
+                }catch(Exception ignored){}
                 drainAgentConsents(); persist(); publish();
             }, io);
             Ui current = ui;
