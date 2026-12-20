@@ -267,7 +267,7 @@ class CliProvider {
           if(p.action!=='call')throw new Error('Unsupported tool request.');
           if(room.mode==='chat')throw new Error('Project tools are unavailable in chat-only mode.');
           if(s.catalog&&!s.catalog.some(tool=>tool.name===p.name))throw new Error('Tool is not available in this room.');
-          const read=['mobile_read','mobile_list','mobile_search','mobile_phone_status','mobile_phone_apps','mobile_phone_screen'];
+          const read=['mobile_delegate','mobile_read','mobile_list','mobile_search','mobile_phone_status','mobile_phone_apps','mobile_phone_screen'];
           const mutating=!read.includes(p.name);
           if(mutating && room.mode!=='write')throw new Error('읽기 전용 방에서는 수정·실행할 수 없습니다.');
           if(mutating && member.approvalMode==='auto-review' && (this.id!=='claude'||!s.nativeAutoReview))

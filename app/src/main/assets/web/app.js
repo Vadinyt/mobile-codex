@@ -3008,8 +3008,31 @@
       empty.hidden = !query || visible > 0 || results[toolsTab]?.status !== 'fulfilled';
     }
     search.addEventListener('input', () => { if (!current()) return; pluginLimit = 50; renderPanel(0); applyTools(); });
-    target.append(tabs, search, ...panels, empty);
+    const health = node('details', null, 'tool-card');
+    health.append(node('summary', 'Agent diagnostics'));
+    function renderHealth() {
+      const run = state.agentRun, task = run?.peerTask;
+      const lines = [
+        'Codex · ' + (C.isLoggedIn(state.account) ? 'signed in' : 'sign-in unverified') + ' · ' + (state.permissions || 'permissions unknown'),
+        'Linux · ' + (state.linux?.enabled ? 'enabled' : 'disabled') + ' · Terminal commands require separate approval',
+        'Project · ' + (state.workspace?.name || state.cwd || 'default'),
+        'MCP servers reported by Codex · ' + (results[2]?.status === 'fulfilled' ? (results[2].value.data || []).length : 'unknown')
+      ];
+      for (const agent of state.agents || []) {
+        const provider = (state.agentProviders || []).find(p => p.id === agent.provider);
+        lines.push((agent.name || agent.id) + ' · ' + (agent.enabled === false ? 'disabled' : provider?.state || 'unchecked') + ' · ' + (agent.mode || 'chat') + ' · ' + (agent.approvalMode || 'ask'));
+      }
+      lines.push('Active · ' + (run?.active?.join(', ') || 'none'), 'Queued · ' + (run?.queue?.join(', ') || 'none'));
+      if (state.shellMountFailure) lines.push('Codex shell could not isolate the app-server socket. Use scoped file tools or approve a Linux terminal command separately.');
+      if (task?.source) lines.push(task.source + ' → ' + task.target + ' · ' + task.phase);
+      lines.push('GitHub and Drive lookups can be requested through Codex. Each request needs approval. Connector sign-in is verified only by a successful lookup.');
+      health.querySelectorAll('p').forEach(p => p.remove());
+      for (const line of lines) health.append(node('p', line, 'muted'));
+    }
+    health.addEventListener('toggle', renderHealth);
+    target.append(tabs, health, search, ...panels, empty);
     function refreshPanel(i) {
+      if (health.open) renderHealth();
       renderPanel(i);
       panels[i].setAttribute('aria-busy', String(!results[i]));
       tabButtons[i].querySelector('.tools-count').textContent = (i === 0 ? counts[i] > 0 || ((results[0] || toolCache[0]) && (results[3] || toolCache[3])) : results[i] || toolCache[i]) ? String(counts[i]) : '…';
