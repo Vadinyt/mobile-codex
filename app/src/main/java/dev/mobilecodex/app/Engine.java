@@ -4044,6 +4044,7 @@ public final class Engine {
         if(p.has("projectKey")&&!p.optString("projectKey").equals(lease.optString("projectKey")))throw new IOException("Room project changed");
         return lease;
     }
+    private JSONArray roomTools(String mode,boolean mcp) throws Exception { return roomTools(mode,mcp,false); }
     private JSONArray roomTools(String mode,boolean mcp,boolean reviewOnly) throws Exception {
         JSONArray out=new JSONArray();if(mode.equals("chat"))return out;
         JSONArray all=ToolCatalog.all();
@@ -4282,6 +4283,7 @@ public final class Engine {
         AgentGroup.validateAliases(obj("agents",next,"codexAlias",owner==null?providerSettings.preference("codex").optString("alias"):owner.optString("codexAlias")));
         if (owner == null) { draftAgents = next; publish(); return; }
         owner.put("agents", next);
+        if(AgentGroup.member(owner,"claude")==null)owner.remove("teamMode");
         owner.remove(RememberedFileApproval.KEY); // configuration changes revoke all exact approvals
         // Codex already answered everything before the first invitation.
         JSONArray messages = owner.optJSONArray("messages");

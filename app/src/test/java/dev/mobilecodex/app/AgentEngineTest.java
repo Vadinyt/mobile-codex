@@ -736,4 +736,40 @@ public class AgentEngineTest {
         assertEquals("claude",launches().get(2).getString("memberId"));
     }
 
+
+    @Test public void automaticReviewDispatchesAfterCodexAndReturnsOnce()throws Exception{
+        beginGroup("@codex initial");
+        completeCodex("completed");
+        String chat=call("state",obj()).getString("threadId");
+        fails(()->call("chat.team.set",obj("mode","review","expectedThreadId","wrong")));
+        call("chat.team.set",obj("mode","review","expectedThreadId",chat));
+        int before=turns().size();
+        call("chat.send",obj("text","Check the project plan","model","gpt-test"));
+        assertEquals(before+1,turns().size());assertEquals(0,launches().size());
+        notify("item/completed",obj("threadId","remote-1","item",obj("type","agentMessage","id","auto-original","text","Initial findings")));
+        completeCodex("completed");
+        assertEquals(1,launches().size());
+        JSONObject reviewer=launch("claude");
+        assertEquals("ask",reviewer.getString("approvalMode"));
+        assertTrue(reviewer.getString("prompt").contains("Initial findings"));
+        assertTrue(reviewer.getString("prompt").contains("Do not edit files"));
+        agentEvent("claude","final",obj("text","Independent findings","sessionId","c"));
+        assertEquals(before+2,turns().size());
+        assertTrue(turns().get(before+1).getJSONArray("input").toString().contains("Independent findings"));
+        completeCodex("completed");
+        JSONObject finished=call("state",obj());
+        assertFalse(finished.getBoolean("busy"));
+        assertEquals("done",finished.getJSONObject("lastPeerTask").optString("phase"));
+        assertEquals(1,launches().size());
+    }
+
+    @Test public void automaticReviewerLeaseCannotUsePhoneOrDelegation()throws Exception{
+        leases().put("review",obj("runId","review","roomId","room","mode","read","projectKey","project","reviewOnly",true));
+        JSONArray tools=host("tools",obj("runId","review","roomId","room")).getJSONArray("tools");
+        Set<String> names=new HashSet<>();
+        for(int i=0;i<tools.length();i++)names.add(tools.getJSONObject(i).getString("name"));
+        assertEquals(Set.of("mobile_list","mobile_read","mobile_search"),names);
+        for(String tool:List.of("mobile_delegate","mobile_exec","mobile_phone_screen","mobile_write","mobile_delete"))
+            fails(()->host("tool",obj("runId","review","roomId","room","name",tool,"arguments",obj())));
+    }
 }
