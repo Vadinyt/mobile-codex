@@ -33,13 +33,33 @@ public class AttachmentStoreTest {
         assertArrayEquals(bytes, Files.readAllBytes(new File(file.getString("path")).toPath()));
         assertTrue(input.has("text_elements"));
     }
-    @Test public void imageUsesPinnedLocalImageInputAndPreviewWithoutChangingOriginal() throws Exception {
+    @Test public void imageUsesInlineCodexInputWithoutChangingOriginal() throws Exception {
         byte[] bytes = android.util.Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGMQMgn7D8MMyBwAdJkJo6/9UVsAAAAASUVORK5CYII=", android.util.Base64.DEFAULT);
         JSONObject file = store().store(new ByteArrayInputStream(bytes), "design.png", "image/png");
         assertEquals(3, file.getJSONObject("image").getInt("width"));
         JSONObject input = store().inputs(array(file.getString("id"))).getJSONObject(0);
-        assertEquals("localImage", input.getString("type")); assertEquals(file.getString("path"), input.getString("path"));
-        assertArrayEquals(bytes, Files.readAllBytes(new File(input.getString("path")).toPath()));
+        assertEquals("image", input.getString("type"));
+        assertEquals("data:image/png;base64," + android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP), input.getString("url"));
+        assertFalse(input.has("path"));
+        assertArrayEquals(bytes, Files.readAllBytes(new File(file.getString("path")).toPath()));
+        // A delegated Codex turn uses the latest user attachment metadata, not
+        // a native path or the initial turn's cached input.
+        JSONArray latest = AgentGroup.latestUserAttachments(array(obj("role", "user", "attachments", array(file)), obj("role", "assistant")));
+        assertEquals(input.toString(), store().codexImages(latest).getJSONObject(0).toString());
+    }
+    @Test public void codexReportsImagesOmittedByThePreviewBudget() throws Exception {
+        AttachmentStore store = store();
+        byte[] bytes = android.util.Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGMQMgn7D8MMyBwAdJkJo6/9UVsAAAAASUVORK5CYII=", android.util.Base64.DEFAULT);
+        JSONObject png = store.store(new ByteArrayInputStream(bytes), "design.png", "image/png");
+        JSONArray files = new JSONArray();
+        for (int i = 0; i < 7; i++) files.put(png);
+        JSONArray input = store.codexImages(files);
+        assertEquals(7, input.length());
+        for (int i = 0; i < 6; i++) assertEquals("image", input.getJSONObject(i).getString("type"));
+        assertEquals("text", input.getJSONObject(6).getString("type"));
+        assertTrue(input.getJSONObject(6).getString("text").contains("6 of 7"));
+        assertTrue(input.getJSONObject(6).has("text_elements"));
+        assertTrue(store.codexImages(array()).length() == 0);
     }
     @Test public void invitedImagesContainOnlyDecodedImagesAndNoOriginalPath() throws Exception {
         AttachmentStore store = store();

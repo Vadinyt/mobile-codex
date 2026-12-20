@@ -4437,7 +4437,13 @@ public final class Engine {
             JSONArray messages = active.getJSONArray("messages");
             String context = AgentGroup.codexContext(active, run.context, run.context.length(), Set.of()) + "\n\n다른 참가자가 Codex를 호출했습니다. 위 대화에 이어서 답하세요.";
             JSONArray initial=run.initialCodexInput;run.initialCodexInput=null;
-            JSONArray turnInput=initial!=null?initial:array(obj("type","text","text",context+handoffPrompt(run,AgentGroup.CODEX)+attachments.roomFilePrompt(AgentGroup.latestUserAttachments(run.context), true),"text_elements",new JSONArray()));
+            JSONArray turnInput = initial;
+            if (turnInput == null) {
+                JSONArray files = AgentGroup.latestUserAttachments(run.context);
+                turnInput = array(obj("type","text","text",context+handoffPrompt(run,AgentGroup.CODEX)+attachments.roomFilePrompt(files, true),"text_elements",new JSONArray()));
+                JSONArray encoded = attachments.codexImages(files);
+                for (int i = 0; i < encoded.length(); i++) turnInput.put(encoded.getJSONObject(i));
+            }
             JSONObject params = obj("threadId", activeCodexThreadId(), "input",turnInput,
                 "cwd", projectDirectory().getAbsolutePath(), "approvalPolicy", approvalPolicy(), "approvalsReviewer", approvalsReviewer());
             if(initial!=null&&run.initialServiceTier!=null)params.put("serviceTierForTurn",run.initialServiceTier);
